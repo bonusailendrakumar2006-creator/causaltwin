@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>CausalTwin · Spindle S-201</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%231d1d1b'/%3E%3Cpath d='M3 11h3V5h4v6h3' stroke='%23e9e9e6' stroke-width='1.6' fill='none'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div id="busy"></div>
+<header class="bar">
+  <div class="ident">
+    <span class="asset">LINE 3 &nbsp;/&nbsp; SPINDLE S-201</span>
+    <span class="product">CausalTwin <em>causal digital twin</em></span>
+  </div>
+  <nav class="views" role="tablist">
+    <button data-view="operate" class="on">Operate</button>
+    <button data-view="model">Model</button>
+    <button data-view="evidence">Evidence</button>
+  </nav>
+  <div class="clock">
+    <span id="clock">--</span>
+    <span id="modelinfo" class="sub">loading</span>
+  </div>
+  <div class="run" title="Advance the line. The historian streams into the engine as it runs.">
+    <button data-adv="15">+15 min</button>
+    <button data-adv="60">+1 h</button>
+    <button data-adv="360">+6 h</button>
+    <button data-adv="1440">+1 d</button>
+    <button id="live" class="toggle" title="Advance 15 min every 2 s">Live</button>
+  </div>
+  <div class="sim" title="Test harness. A real deployment has no such panel.">
+    <span class="lbl">Sim</span>
+    <select id="faultmode"></select>
+    <button id="inject">Inject</button>
+    <button id="reset">Clear</button>
+  </div>
+</header>
+
+<main id="operate" class="view on">
+  <div class="col c1">
+    <section class="panel pv">
+      <h2>Process values <span class="meta">6 h trend · band = 1st to 99th pct of window</span></h2>
+      <table id="pvtable"></table>
+      <div class="strip"><span class="lbl">XA-300 trips, last 24 h</span><svg id="faultstrip"></svg><span id="faultcount" class="num"></span></div>
+    </section>
+    <section class="panel journal">
+      <h2>Engine journal <span class="meta" id="journalmeta"></span></h2>
+      <ol id="journal"></ol>
+    </section>
+  </div>
+
+  <div class="col c2">
+    <section class="panel graphp">
+      <h2>Causal structure <span class="meta" id="graphmeta"></span></h2>
+      <div class="legend">
+        <span><i class="lg-sp"></i>setpoint</span>
+        <span><i class="lg-act"></i>actionable</span>
+        <span><i class="lg-weak"></i>link survives &lt;60 % of resamples</span>
+        <span><i class="lg-mute"></i>no path to fault</span>
+        <span><i class="lg-drift"></i>mechanism drift</span>
+      </div>
+      <svg id="graph" role="img" aria-label="Discovered causal graph"></svg>
+      <div id="edgeinfo" class="info">Hover a link for its estimate, a node for its causal paths to XA-300.</div>
+    </section>
+    <section class="panel verdict">
+      <h2>Correlation versus intervention <span class="meta">what a dashboard shows / what moving it would do</span></h2>
+      <table id="verdicts"></table>
+    </section>
+  </div>
+
+  <div class="col c3">
+    <section class="panel risk">
+      <h2>Fault risk <span class="meta">P(XA-300 trip within 60 min, settings held)</span></h2>
+      <div class="riskrow">
+        <div class="big"><span id="riskval">--</span><span class="pct">%</span></div>
+        <div class="riskside">
+          <div><span class="k">90 % band</span><span id="riskband" class="num">--</span></div>
+          <div><span class="k">GBM predictor</span><span id="riskml" class="num">--</span></div>
+          <div><span class="k">Plant truth*</span><span id="riskplant" class="num">--</span></div>
+        </div>
+      </div>
+      <svg id="riskbar"></svg>
+      <p class="foot">* Simulation only: the line is simulated, so we can score the twin against what would really happen. A real asset has no such oracle.</p>
+    </section>
+
+    <section class="panel rec">
+      <h2>Smallest intervention</h2>
+      <div class="controls">
+        <label>Bring risk below
+          <select id="target">
+            <option value="0.05">5 %</option>
+            <option value="0.10" selected>10 %</option>
+            <option value="0.15">15 %</option>
+            <option value="0.20">20 %</option>
+            <option value="0.30">30 %</option>
+          </select>
+        </label>
+        <button id="recbtn" class="primary">Search</button>
+      </div>
+      <div id="plans"><p class="hint">The search moves only actionable variables within their limits, scores every plan with the twin ensemble, and ranks by effort (cost × % change).</p></div>
+    </section>
+
+    <section class="panel whatif">
+      <h2>What-if <span class="meta">do(X = x) on the twin</span></h2>
+      <div id="levers"></div>
+      <div class="controls"><button id="simbtn" class="primary">Simulate</button><button id="simreset">Reset</button></div>
+      <div id="wiout"></div>
+    </section>
+  </div>
+</main>
+
+<main id="model" class="view">
+  <section class="panel wide">
+    <h2>Structural mechanisms <span class="meta">x_j(t) = f_j(parents(t-1..t-L)) + e_j · fitted on the discovered graph</span></h2>
+    <table id="mechtable"></table>
+  </section>
+  <section class="panel wide">
+    <h2>Causal links <span class="meta">block-PCMCI, FDR-corrected · gain = steady-state effect through this link alone</span></h2>
+    <table id="edgetable"></table>
+  </section>
+  <section class="panel wide">
+    <h2>Drift register</h2>
+    <div id="driftreg"></div>
+  </section>
+</main>
+
+<main id="evidence" class="view">
+  <div id="bench"><p class="hint">Loading benchmark results.</p></div>
+</main>
+
+<script type="module" src="/app.js"></script>
+</body>
+</html>
