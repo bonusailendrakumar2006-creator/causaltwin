@@ -19,8 +19,10 @@ from .ingest import time_to_event_label
 class Predictor:
     def __init__(self, features: list[str], horizon: int = 60):
         self.features, self.horizon = features, horizon
-        self.model = HistGradientBoostingClassifier(max_iter=200, learning_rate=0.08,
-                                                    max_leaf_nodes=31, l2_regularization=1.0,
+        # Regularised on purpose: an unconstrained GBM memorises time periods through
+        # (service_age, ambient) combinations and loses ~1 pt of holdout AUC.
+        self.model = HistGradientBoostingClassifier(max_iter=150, learning_rate=0.05, max_depth=3,
+                                                    min_samples_leaf=300, l2_regularization=5.0,
                                                     random_state=0)
 
     def fit(self, df):

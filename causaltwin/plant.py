@@ -71,6 +71,7 @@ class Plant:
     faults: set = field(default_factory=set)
     hold_setpoints: bool = False    # oracle runs: the operator commits to current settings
     overrides: dict = field(default_factory=dict)   # standing operator overrides (fan, damping...)
+    committed: set = field(default_factory=set)     # setpoints the operator has been told to hold
 
     def __post_init__(self):
         self.rng = np.random.default_rng(self.seed)
@@ -104,6 +105,7 @@ class Plant:
             sp = {"load": "load_sp", "feed_rate": "feed_sp", "coolant_flow": "coolant_sp"}.get(var)
             if sp:
                 self.s[sp][:] = value
+                self.committed.add(sp)
                 self.overrides.pop(var, None)
             else:
                 self.overrides[var] = float(value)
@@ -129,7 +131,7 @@ class Plant:
 
         # Operators move setpoints a few times per shift; actuals scatter around them.
         for sp, lo, hi in (("load_sp", 50, 95), ("feed_sp", 900, 1500), ("coolant_sp", 12, 24)):
-            jump = (r.random(n) < 1 / 140) & (not self.hold_setpoints)
+            jump = (r.random(n) < 1 / 140) & (not self.hold_setpoints) & (sp not in self.committed)
             s[sp] = np.where(jump, r.uniform(lo, hi, n), p[sp])
         pin("load", s["load_sp"] + g(1.2))
         pin("feed_rate", s["feed_sp"] + g(15))
