@@ -122,8 +122,9 @@ class Twin:
         return self.simulate(history, scenarios, horizon, paths, seed)[0]
 
     def simulate(self, history: np.ndarray, scenarios: list[dict], horizon: int = 60,
-                 paths: int = 200, seed: int = 0):
+                 paths: int = 200, seed: int = 0, schedule=None):
         """history: last >= L rows of X. scenarios: list of {var: value} (do-interventions).
+        schedule: optional h -> {var: value}, a time-varying do() applied on top (experiments).
         Returns (risk per scenario, mean trajectory (S, horizon, d))."""
         S, L, d = len(scenarios), self.L, len(self.names)
         rng = np.random.default_rng(seed)
@@ -158,6 +159,9 @@ class Twin:
                 new[:, j] = buf[:, -1, j] + 1 / 60
             pinned = ~np.isnan(do)
             new[pinned] = do[pinned]
+            if schedule is not None:
+                for k, v in schedule(h).items():
+                    new[:, self.names.index(k)] = v
             buf = np.concatenate([buf[:, 1:], new[:, None]], axis=1)
             traj[h] = new.reshape(S, paths, d).mean(axis=1)
         return 1 - surv.reshape(S, paths).mean(axis=1), traj.transpose(1, 0, 2)

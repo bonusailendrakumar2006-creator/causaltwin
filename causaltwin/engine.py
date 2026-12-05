@@ -22,6 +22,8 @@ from .ingest import align, time_to_event_label
 from .plant import FAULT_MODES, Plant
 from .recommend import recommend
 from .schema import ACTIONABLE, BY_NAME, NAMES, ROOTS, SCHEMA, TARGET
+
+LEVERS = {v.name for v in ACTIONABLE}
 from .twin import TwinEnsemble, mech_gain
 
 WINDOW = 14 * 1440
@@ -84,8 +86,21 @@ class Engine:
 
             t = time.perf_counter()
             ens = TwinEnsemble(graph, X, k=8)
-            for name, d in self.drift.items():
-                self._refit_node(ens, X, df.index, name, d)
+            if self.drift:
+                # A drifted mechanism's prior must come from rows before the change; fitting it on a
+                # window that mixes both regimes bends its slopes. Once most of the window is
+                # post-change, the change is simply the new normal.
+                cut = min(int(np.searchsorted(df.index.values, np.datetime64(d["since"]))) for d in self.drift.values())
+                if cut >= len(X) // 2:
+                    pre = TwinEnsemble(graph, X[:cut], k=8)
+                    ens.prior = {n: [tw.mech[n] for tw in [pre.main] + pre.members]
+                                 for n in self.drift if n in pre.main.mech}
+                    for name, d in self.drift.items():
+                        self._refit_node(ens, X, df.index, name, d)
+                else:
+                    self._log("absorb", "Changed mechanisms now fill most of the window; refitted as the new normal: "
+                              + ", ".join(BY_NAME[n].tag for n in self.drift) + ".")
+                    self.drift.clear()
             self.timings["twin_fit_s"] = round(time.perf_counter() - t, 2)
 
             t = time.perf_counter()
@@ -129,10 +144,10 @@ class Engine:
         Xs = X[max(since - L, 0):]
         prior0 = ens.prior[name][0]
         scale = {}
-        for var, measured in d.get("measured", {}).items():
-            pred = mech_gain(prior0, var, L) * self._loop(ens, name, prior0, pinned=var)
+        for var, g_obs in d.get("measured", {}).items():     # mechanism gain measured by experiment
+            pred = mech_gain(prior0, var, L)
             if abs(pred) > 1e-9:
-                scale[var] = measured / pred
+                scale[var] = g_obs / pred
         unverified = {p: SLOPE_DOUBT for p in prior0.parents if p != name and p not in scale}
         rng = np.random.default_rng(7)
         ens.main.update_node(name, Xs, prior0, scale=scale)
@@ -142,16 +157,6 @@ class Engine:
                       for p in prior0.parents if p != name}
         d["verified"] = sorted(scale)
         d["state"] = "calibrated" if scale else "re-levelled"
-
-    @staticmethod
-    def _loop(ens, name, mech, pinned):
-        """Closed-loop factor for node `name` using mechanism `mech` for its inbound gains."""
-        g = 0.0
-        for p in mech.parents:
-            if p in (name, pinned) or p not in ens.main.mech:
-                continue
-            g += mech_gain(mech, p, ens.main.L) * ens.main.long_run_gain(name, p)
-        return 1.0 / max(1 - g, 0.05)
 
     def _diff(self, old, new):
         a, b = old.edge_set(), new.edge_set()
@@ -186,20 +191,29 @@ class Engine:
             hit = np.flatnonzero(np.abs(m) > DRIFT_Z)
             if not hit.size:
                 continue
-            k = hit[0] - DRIFT_SPAN + 1 + tw.L
-            since = idx[max(k, 0)]
+            # onset = maximum-likelihood step change (pre-change mean 0, unknown post mean),
+            # searched around the window that tripped the alarm, using the data after it too
+            a, b = max(hit[0] - 2 * DRIFT_SPAN, 0), min(hit[0] + 2 * DRIFT_SPAN, len(z))
+            w = np.nan_to_num(z[a:b])
+            tail = np.cumsum(w[::-1])[::-1] * np.sign(m[hit[0]])        # sum of z[j:b]
+            score = np.where(tail > 0, tail ** 2 / (len(w) - np.arange(len(w))), 0.0)
+            k = a + int(np.argmax(score)) + tw.L
+            since = idx[min(max(k, 0), len(idx) - 1)]
             bias = float(np.nanmean(z[hit[0]:]) * tw.mech[name].sigma)
             causal = bool(explain.paths_to(self.graph, name))
-            self.drift[name] = {"since": since.isoformat(), "detected": self.now.isoformat(),
+            alarm = idx[min(hit[0] + tw.L, len(idx) - 1)]          # when a streaming monitor fires
+            self.drift[name] = {"since": since.isoformat(), "detected": alarm.isoformat(),
                                 "bias": round(bias, 3), "kind": "machine" if causal else "non-causal channel",
                                 "state": "collecting"}
             v = BY_NAME[name]
+            lag = int((alarm - since) / pd.Timedelta(minutes=1))
+            when = f"Alarm {alarm:%H:%M}, change began {since:%H:%M} ({lag} min). "
             if causal:
-                msg = (f"{v.tag} {v.label}: mechanism shifted ({bias:+.2f} {v.unit} against the twin). "
+                msg = (when + f"{v.tag} {v.label}: mechanism shifted ({bias:+.2f} {v.unit} against the twin). "
                        f"On a causal path to fault, so the risk model is re-levelled now; "
                        f"its slopes are unverified until an experiment checks them.")
             else:
-                msg = (f"{v.tag} {v.label}: reading shifted {bias:+.2f} {v.unit} while its causes did not. "
+                msg = (when + f"{v.tag} {v.label}: reading shifted {bias:+.2f} {v.unit} while its causes did not. "
                        f"No causal path to fault: instrument issue suspected, fault risk unaffected.")
             self._log("drift", msg, var=name)
             fresh.append(name)
@@ -208,40 +222,58 @@ class Engine:
     # -------------------------------------------------------- interventions
     def identify(self, var: str, delta: float = 0.10, period: int = 30, periods: int = 16, settle: int = 12):
         """Planned switchback on the live line. The randomised +/- contrast measures the lever's
-        true closed-loop effect on each drifted node; the twin's slope is rescaled to match."""
+        true closed-loop effect on each drifted node. The twin then runs the *same* schedule on
+        itself; the ratio of the two contrasts rescales the slope. Thermal lag, feedback loops and
+        pinned overrides affect both contrasts identically, so they cancel."""
         with self.lock:
-            base = self.current()[var]
+            held = self.plant.setpoint(var)        # read from the control system, not the noisy sensor
+            base = held if held is not None else self.current()[var]
+            n = period * periods
             sign = lambda k: 1 if (k // period) % 2 == 0 else -1
+            schedule = lambda k: {var: base * (1 + sign(k) * delta)}
+            k = np.arange(n)
+            settled = (k % period) >= settle
+
+            def contrast(y):
+                hi = [y[(k // period == p) & settled].mean() for p in range(0, periods, 2)]
+                lo = [y[(k // period == p) & settled].mean() for p in range(1, periods, 2)]
+                return float(np.mean(hi) - np.mean(lo))
+
+            hist = self.X[-self.ens.main.L:].copy()
+            held_now = dict(self.plant.overrides)
             self.plant.hold_setpoints = True      # planned window: nobody else touches the line
             try:
-                out = self.plant.run(period * periods, self.t0,
-                                     do_fn=lambda k: {var: base * (1 + sign(k) * delta)})
+                out = self.plant.run(n, self.t0, do_fn=schedule)
+                back = self.plant.run(settle, self.t0, do_fn=lambda k: {var: base})   # hand the line back at base
             finally:
                 self.plant.hold_setpoints = False
             self._ingest(*out)
-            run = self.df.tail(period * periods)
-            k = np.arange(len(run))
-            settled = (k % period) >= settle
+            run = self.df.tail(n)
+            self._ingest(*back)
             notes = []
             for name, d in self.drift.items():
                 prior = getattr(self.ens, "prior", {}).get(name, [self.ens.main.mech[name]])[0]
                 if var not in prior.parents:
                     continue
-                y = run[name].to_numpy()
-                hi = [y[(k // period == p) & settled].mean() for p in range(0, periods, 2)]
-                lo = [y[(k // period == p) & settled].mean() for p in range(1, periods, 2)]
-                measured = (np.mean(hi) - np.mean(lo)) / (2 * delta * base)
-                d["measured"] = {**d.get("measured", {}), var: round(float(measured), 3)}
+                j = self.ens.main.names.index(name)
+                g_now = mech_gain(self.ens.main.mech[name], var, self.ens.main.L)
+                _, traj = self.ens.main.simulate(hist, [held_now], n, paths=24, seed=3, schedule=schedule)
+                c_plant, c_twin = contrast(run[name].to_numpy()), contrast(traj[0, :, j])
+                if abs(c_twin) < 1e-9:
+                    continue
+                g_obs = g_now * c_plant / c_twin
+                measured = c_plant / (2 * delta * base)
+                d["measured"] = {**d.get("measured", {}), var: round(float(g_obs), 4)}
                 self._refit_node(self.ens, self.X, self.df.index, name, d)
                 g = d["gains"][var]
                 u = f"{BY_NAME[name].unit}/{BY_NAME[var].unit}"
-                notes.append(f"{BY_NAME[var].tag}{ARROW}{BY_NAME[name].tag}: measured closed-loop effect "
-                             f"{measured:+.2f} {u}; mechanism gain {g[0]:+.2f} {ARROW} {g[1]:+.2f} (verified)")
+                notes.append(f"{BY_NAME[var].tag}{ARROW}{BY_NAME[name].tag}: measured effect {measured:+.2f} {u}, "
+                             f"twin expected {c_twin / (2 * delta * base):+.2f}; mechanism gain {g[0]:+.2f} {ARROW} {g[1]:+.2f} (verified)")
             self._cache = {}
-            self._log("identify", f"Planned switchback on {BY_NAME[var].tag} (±{delta:.0%}, "
-                                  f"{period * periods // 60} h, other settings held). " +
+            self._log("identify", f"Planned switchback on {BY_NAME[var].tag} (±{delta:.0%} around {base:g}, "
+                                  f"{n // 60} h, other settings held). " +
                       ("; ".join(notes) or "No drifted mechanism reads this lever, nothing to re-identify."))
-            return {"var": var, "minutes": period * periods, "updates": notes}
+            return {"var": var, "minutes": n + settle, "updates": notes}
 
     def apply(self, moves: dict):
         with self.lock:
@@ -326,12 +358,13 @@ class Engine:
             if d.get("kind") != "machine" or name not in self.ens.main.mech:
                 continue
             parents = [p for p in self.ens.main.mech[name].parents if p != name]
+            used = []
             for v in moves:
                 reach = explain.descendants(self.graph, v) | {v}
-                used = [p for p in parents if p in reach and p not in d.get("verified", [])]
-                if used:
-                    out.append({"node": name, "lever": v, "via": used,
-                                "suggest": v if v in parents else used[0]})
+                used += [p for p in parents if p in reach and p not in d.get("verified", []) and p not in used]
+            if used:
+                out.append({"node": name, "via": used, "since": d["since"],
+                            "suggest": [p for p in used if p in LEVERS][:2]})
         return out
 
     def recommend(self, target: float):

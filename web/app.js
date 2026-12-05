@@ -169,10 +169,11 @@ async function simulate() {
 }
 
 function unverifiedWarn(u) {
-  const d = node(u.node).drift || {};
+  const since = u.since || (node(u.node).drift || {}).since;
+  const t = u.via.map(tagOf), slopes = t.length > 1 ? t.slice(0, -1).join(", ") + " and " + t.at(-1) : t[0];
   return h("div", { class: "plan" }, h("div", { class: "warn" },
-    h("span", {}, `Relies on ${u.via.map(tagOf).join(", ")} → ${tagOf(u.node)}, a slope unverified since the drift at ${d.since ? hm(d.since) : "--"}.`),
-    u.suggest ? h("button", { onclick: () => identify(u.suggest) }, `Identify ${tagOf(u.suggest)} (8 h)`) : null));
+    h("span", {}, `${tagOf(u.node)} changed at ${since ? hm(since) : "--"}. This estimate uses its ${slopes} slope${u.via.length > 1 ? "s" : ""}, not re-measured since. Apply a plan first if the line must stay safe during the experiment.`),
+    ...u.suggest.map(s => h("button", { onclick: () => identify(s) }, `Identify ${tagOf(s)} (8 h)`))));
 }
 
 // ------------------------------------------------------- recommendation
@@ -198,9 +199,8 @@ async function search() {
         h("span", {}, "twin ", h("b", {}, pct(p.risk) + " %"), ` [${pct(p.ci[0], 0)}–${pct(p.ci[1], 0)}]`),
         h("span", {}, "plant truth* ", h("b", {}, pct(p.verified) + " %")),
         h("span", {}, "from ", h("b", {}, pct(r.baseline) + " %"))),
-      h("div", { class: "path" }, p.why.map(w => `${w.path.join(" → ")} ${Math.round(w.share * 100)} %`).join("   ")));
-    const seen = new Set();
-    for (const u of p.unverified) { const k = u.node + u.suggest; if (!seen.has(k)) { seen.add(k); plan.append(unverifiedWarn(u).firstChild); } }
+      h("div", { class: "path" }, ...p.why.map(w => h("div", {}, h("b", {}, Math.round(w.share * 100) + " %"), w.path.join(" → ")))));
+    for (const u of p.unverified) plan.append(unverifiedWarn(u).firstChild);
     box.append(plan);
   });
   if (r.no_effect.length) {
@@ -233,7 +233,7 @@ function renderModel() {
     const fit = m.score == null ? "re-levelled" : name === "fault" ? `AUC ${m.score.toFixed(3)}` : `R² ${m.score.toFixed(3)}`;
     const eq = name === "fault" ? `logit h = c ${terms.join(" ")}` : `${n.tag} = c ${terms.join(" ")}${self}`;
     mt.append(h("tr", {}, h("td", { class: "tag" }, n.tag, h("div", { class: "sub" }, n.label)), h("td", { class: "eq" }, eq),
-      h("td", { class: "n" }, fit), h("td", { class: "n" }, `${m.sigma} ${U(n.unit)}`), h("td", {}, n.drift ? `drift · ${n.drift.state}` : "")));
+      h("td", { class: "n" }, fit), h("td", { class: "n" }, name === "fault" ? "logistic" : `${m.sigma} ${U(n.unit)}`), h("td", {}, n.drift ? `drift · ${n.drift.state}` : "")));
   }
   const et = $("#edgetable"); et.innerHTML = "";
   et.append(h("tr", {}, ...["Link", "Lag", "Partial r", "p (FDR)", "Bootstrap stability", "Gain"].map(x => h("th", {}, x))));
@@ -298,6 +298,10 @@ window.addEventListener("resize", () => { if (S) { renderGraph(); renderRisk(); 
   const sel = $("#faultmode");
   for (const [k, v] of Object.entries(S.fault_modes)) sel.append(h("option", { value: k, title: v }, k.replace(/_/g, " ")));
   render();
+  // deep links for kiosk screens: #model, #evidence, #search
+  const hash = location.hash.slice(1);
+  if (hash === "model" || hash === "evidence") document.querySelector(`.views button[data-view="${hash}"]`).click();
+  if (hash === "search") search();
   // bootstrap stability finishes in the background; pick it up once
   if (!S.stability_ready) setTimeout(async () => { if (!pending) { S = await api("/api/state"); render(); } }, 20000);
 })();

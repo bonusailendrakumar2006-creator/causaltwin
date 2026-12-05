@@ -110,6 +110,13 @@ class Plant:
             else:
                 self.overrides[var] = float(value)
 
+    def setpoint(self, var: str):
+        """What the control system is holding a lever at (setpoint or standing override), if anything."""
+        sp = {"load": "load_sp", "feed_rate": "feed_sp", "coolant_flow": "coolant_sp"}.get(var)
+        if sp:
+            return float(self.s[sp][0])
+        return self.overrides.get(var)
+
     def clear_faults(self):
         self.faults.clear()
         self.mech = Mechanics(fault_bias=self.mech.fault_bias)
