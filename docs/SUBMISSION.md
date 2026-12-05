@@ -56,10 +56,13 @@ mixed rates and gaps, plus alarm and work-order logs).
    node's causes are re-tested on post-change data and the graph itself is updated.
 
 On 10 simulated plants never seen in development, it recovers the causal graph with
-F1 0.98 (pairwise Granger 0.42) and predicts intervention effects with 1.3-point error
-(gradient-boosting what-if 8.2 points). Its plans reach the risk target on the true plant
-far more often than a GBM-guided search. Everything runs on a laptop CPU: discovery in
-under 2 s, a what-if in under 10 ms; no LLM, no GPU.
+F1 0.98 (pairwise Granger 0.42), predicts the risk effect of an intervention with 1.3-point
+error (gradient-boosting what-if 8.2 points) and every downstream sensor within
+0.02 standard deviations. 83 % of its plans bring the true risk under the
+10 % target, against 47 % for a GBM-guided search. It detects a mechanism change in a median
+of 9 minutes, and after a broken causal link it removes exactly that link on 10/10
+plants without corrupting the graph after any of the 30 other faults. Everything runs on a
+laptop CPU (discovery about 2.5 s, a what-if about 13 ms); no LLM, no GPU.
 
 ## Technologies
 

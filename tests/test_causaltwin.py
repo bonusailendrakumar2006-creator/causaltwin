@@ -122,7 +122,7 @@ def test_drift_is_caught_and_experiment_recalibrates_the_slope():
     from causaltwin.twin import mech_gain
     e = Engine(seed=21, boot=0)
     t_inject = e.now
-    e.inject("coolant_pump_wear")              # true coolant gain 1.2 -> 0.84 degC per L/min
+    e.inject("coolant_pump_wear")              # true coolant gain 1.2 -> 0.7 degC per L/min
     e.advance(360)
     d = e.drift["bearing_temp"]
     assert d["kind"] == "machine"
@@ -132,7 +132,7 @@ def test_drift_is_caught_and_experiment_recalibrates_the_slope():
     e.apply({"coolant_flow": 24.0, "fan_speed": 70.0})
     e.identify("coolant_flow")
     g = mech_gain(e.ens.main.mech["bearing_temp"], "coolant_flow", e.ens.main.L)
-    assert g == pytest.approx(-0.84, abs=0.15)
+    assert g == pytest.approx(-0.70, abs=0.1)
     assert "coolant_flow" in e.drift["bearing_temp"]["verified"]
 
 

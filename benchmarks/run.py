@@ -168,6 +168,19 @@ TARGET_NODE = {"coolant_pump_wear": "bearing_temp", "bearing_wear": "vibration",
 # What a correct graph update looks like after each fault. Only the fan fault breaks a link.
 TRUE_EDGE_CHANGES = {"fan_controller_fault": {("edge-", "TI-205", "SC-206")}}
 FAULTS = list(TARGET_NODE)
+BY_TAG = {v.tag: v.name for v in BY_NAME.values()}
+
+
+def structure_correct(mode, changes):
+    """The graph is right after a fault if the fault's own change happened and every other edge
+    change moved the graph toward the plant's true graph (a rebuild may drop a false link that
+    the first build had; that is a correction, not an error)."""
+    gone = {(BY_TAG[s], BY_TAG[t]) for k, s, t in TRUE_EDGE_CHANGES.get(mode, ()) if k == "edge-"}
+    truth_after = set(TRUE_EDGES) - gone
+    for kind, s, t in changes:
+        if (kind == "edge-") == ((BY_TAG.get(s), BY_TAG.get(t)) in truth_after):
+            return False
+    return set(TRUE_EDGE_CHANGES.get(mode, ())) <= {tuple(c) for c in changes}
 
 
 def drift_trial(seed, mode, clean_hours=24, watch_hours=12):
@@ -193,13 +206,50 @@ def drift_trial(seed, mode, clean_hours=24, watch_hours=12):
     d = e.drift.get(target, {})
     return {"seed": seed, "mode": mode, "false_alarms_24h": false_alarms, "latency_min": latency,
             "kind": d.get("kind"), "other_flags": sorted(set(e.drift) - {target}),
-            "edge_changes": sorted(edges), "structure_ok": edges == truth, "structure_hours": struct_h}
+            "edge_changes": sorted(edges), "structure_ok": structure_correct(mode, edges), "structure_hours": struct_h}
 
 
 def _edge_tags(text):
     import re
     m = re.search(r"([A-Z]{2}-\d{3}) → ([A-Z]{2}-\d{3})", text)
     return m.groups() if m else ("?", "?")
+
+
+def drift_note(fa_txt):
+    return (f"{fa_txt} before injection, across all plants. Pump wear is a step change and is caught in minutes. Bearing "
+            "wear only steepens a slow trend, so on a quiet plant it can take hours to separate from noise. A sensor "
+            "drift on a node with no causal path to the fault is reported as an instrument issue and does not move "
+            "the risk; it is misread as a machine change only when discovery adds a false link out of that sensor. "
+            "Graph column: the fan-controller fault breaks TI-205 → SC-206, which must be removed; after every fault, "
+            "no true link may be lost and no false link added. A rebuild that drops a false link from an earlier "
+            "build (plant 104 drops SC-206 → VI-207, which is not in the true graph) moves the graph toward the "
+            "truth and counts as right.")
+
+
+def drift_summary(drift):
+    """Drift table rows, false-alarm text and graph-update facts from the raw drift trials."""
+    D = pd.DataFrame(drift)
+    truth_kind = {"coolant_pump_wear": "machine", "bearing_wear": "machine", "acoustic_sensor_drift": "non-causal channel",
+                  "fan_controller_fault": "machine"}
+    drift_rows = []
+    for mode, s in D.groupby("mode"):
+        lat = s.latency_min.dropna()
+        right = int((s.kind == truth_kind[mode]).sum())
+        ok = int(s.structure_ok.sum())
+        truth = TRUE_EDGE_CHANGES.get(mode)
+        sh = s.structure_hours.dropna()
+        graph_txt = (f"{ok}/{len(s)}: TI-205 → SC-206 removed" + (f", median {sh.median():.1f} h" if len(sh) else "")
+                     if truth else f"{ok}/{len(s)} no true link lost, none invented")
+        drift_rows.append([mode.replace("_", " "), f"{len(lat)}/{len(s)}", f"{lat.median():.0f} min" if len(lat) else "--",
+                           f"{lat.max():.0f} min" if len(lat) else "--", f"{right}/{len(s)} as {truth_kind[mode]}", graph_txt])
+    # the clean 24 h before each injection is the same run for every mode of a seed: count it once
+    fa = D.drop_duplicates("seed").false_alarms_24h
+    fa_txt = f"{int(fa.sum())} false alarms in {len(fa) * 24} clean hours"
+    fan, other = D[D["mode"] == "fan_controller_fault"], D[D["mode"] != "fan_controller_fault"]
+    facts = {"structure_fan_ok": int(fan.structure_ok.sum()), "structure_fan_n": len(fan),
+             "structure_other_ok": int(other.structure_ok.sum()), "structure_other_n": len(other),
+             "structure_fan_hours": float(fan.structure_hours.median()) if fan.structure_hours.notna().any() else None}
+    return drift_rows, fa_txt, D, facts
 
 
 def summarise(results, drift, quick):
@@ -256,24 +306,7 @@ def summarise(results, drift, quick):
     ]
     gbm_levers = pd.Series([list(m)[0] for m in R.gbm if m]).value_counts().to_dict()
     ours_levers = pd.Series([k for m in R.ours for k in m]).value_counts().to_dict()
-    # drift
-    D = pd.DataFrame(drift)
-    truth_kind = {"coolant_pump_wear": "machine", "bearing_wear": "machine", "acoustic_sensor_drift": "non-causal channel",
-                  "fan_controller_fault": "machine"}
-    drift_rows = []
-    for mode, s in D.groupby("mode"):
-        lat = s.latency_min.dropna()
-        right = int((s.kind == truth_kind[mode]).sum())
-        ok = int(s.structure_ok.sum())
-        truth = TRUE_EDGE_CHANGES.get(mode)
-        sh = s.structure_hours.dropna()
-        graph_txt = (f"{ok}/{len(s)}: TI-205 → SC-206 removed" + (f", median {sh.median():.1f} h" if len(sh) else "")
-                     if truth else f"{ok}/{len(s)} unchanged")
-        drift_rows.append([mode.replace("_", " "), f"{len(lat)}/{len(s)}", f"{lat.median():.0f} min" if len(lat) else "--",
-                           f"{lat.max():.0f} min" if len(lat) else "--", f"{right}/{len(s)} as {truth_kind[mode]}", graph_txt])
-    # the clean 24 h before each injection is the same run for every mode of a seed: count it once
-    fa = D.drop_duplicates("seed").false_alarms_24h
-    fa_txt = f"{int(fa.sum())} false alarms in {len(fa) * 24} clean hours"
+    drift_rows, fa_txt, D, sfacts = drift_summary(drift)
     twin_mae = (W.twin - W.true).abs().mean() * 100
     gbm_mae = (W.gbm - W.true).abs().mean() * 100
     ours_f1 = M([r["disc"][methods[0]]["f1"] for r in results])
@@ -289,12 +322,7 @@ def summarise(results, drift, quick):
             {"value": f"{D[D['mode'] != 'acoustic_sensor_drift'].latency_min.median():.0f} min",
              "label": "median time to detect a mechanism change", "vs": fa_txt},
         ],
-        "facts": {"downstream_err_sd": float(ds_err), "downstream_sign": float(ds_sign),
-                  "structure_fan_ok": int(D[D["mode"] == "fan_controller_fault"].structure_ok.sum()),
-                  "structure_fan_n": int((D["mode"] == "fan_controller_fault").sum()),
-                  "structure_other_ok": int(D[D["mode"] != "fan_controller_fault"].structure_ok.sum()),
-                  "structure_other_n": int((D["mode"] != "fan_controller_fault").sum()),
-                  "structure_fan_hours": float(D.structure_hours.dropna().median()) if D.structure_hours.notna().any() else None},
+        "facts": {"downstream_err_sd": float(ds_err), "downstream_sign": float(ds_sign), **sfacts},
         "sections": [
             {"title": "1  Causal discovery", "meta": "directed lagged links vs the plant's true 14 edges",
              "columns": ["Method", "Precision", "Recall", "F1", "SHD"], "rows": disc_rows,
@@ -321,12 +349,7 @@ def summarise(results, drift, quick):
             {"title": "4  Drift", "meta": "24 clean hours first to count false alarms; latency = when a minute-by-minute monitor raises the alarm",
              "columns": ["Injected change", "Detected", "Median latency", "Worst latency", "Classified correctly",
                          "Graph after 12 h"], "rows": drift_rows,
-             "note": f"{fa_txt} before injection, across all plants. Pump wear is a step change and is caught in minutes. Bearing "
-                     "wear only steepens a slow trend, so on a quiet plant it can take hours to separate from noise. A sensor "
-                     "drift on a node with no causal path to the fault is reported as an instrument issue and does not move "
-                     "the risk; it is misread as a machine change only when discovery adds a false link out of that sensor. "
-                     "The fan-controller fault breaks a causal link: the graph is right only if exactly that link is "
-                     "removed; for the other faults it is right only if no link changes."},
+             "note": drift_note(fa_txt)},
             {"title": "5  Cost", "meta": "laptop CPU, no GPU",
              "columns": ["Step", "Time"],
              "rows": [["Causal discovery, 14 days x 12 variables (20k rows)", f"{M([r['t_discovery'] for r in results]):.2f} s"],
@@ -345,7 +368,10 @@ def summarise(results, drift, quick):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--quick", action="store_true")
+    ap.add_argument("--rescore", action="store_true", help="re-score saved drift trials only")
     a = ap.parse_args()
+    if a.rescore:
+        return rescore()
     seeds = [101, 102, 103] if a.quick else list(range(101, 111))
     results = []
     for s in seeds:
@@ -359,6 +385,10 @@ def main():
             drift.append(drift_trial(s, mode))
             print("drift", drift[-1], flush=True)
     out = summarise(results, drift, a.quick)
+    write(out)
+
+
+def write(out):
     OUT.mkdir(exist_ok=True)
     (OUT / "benchmark.json").write_text(json.dumps(out, indent=1, default=float), encoding="utf-8")
     md = [f"# Benchmark ({out['generated']})", ""]
@@ -373,6 +403,18 @@ def main():
     (OUT / "benchmark.md").write_text("\n".join(md) + "\n", encoding="utf-8")
     print("\n".join(md))
 
+
+def rescore():
+    """Re-apply the structure scoring to the saved drift trials without re-running them."""
+    out = json.loads((OUT / "benchmark.json").read_text(encoding="utf-8"))
+    drift = out["raw"]["drift"]
+    for d in drift:
+        d["structure_ok"] = structure_correct(d["mode"], [tuple(c) for c in d["edge_changes"]])
+    rows, fa_txt, _, facts = drift_summary(drift)
+    sec = next(sec for sec in out["sections"] if "Drift" in sec["title"])
+    sec["rows"], sec["note"] = rows, drift_note(fa_txt)
+    out["facts"].update(facts)
+    write(out)
 
 if __name__ == "__main__":
     main()

@@ -171,7 +171,7 @@ Plans aim 1.5 points *inside* the target (about the twin's typical error on a pl
 the twin's own error does not leave half of them just over the line. Levers moved by less
 than 2 % are dropped when the plan still works without them.
 
-Every stage is one batched rollout, so a full search takes about 3-4 s on a laptop.
+Every stage is one batched rollout, so a full search takes a few seconds on a laptop (median 5.9 s in the benchmark).
 
 The answer comes back in the form the problem statement asks for:
 
@@ -215,7 +215,7 @@ means **that one mechanism changed** while the rest of the graph is still fine.
   **same schedule on itself**. The ratio of the two hi-minus-lo contrasts rescales the
   slope. Thermal lag, feedback loops and any pinned overrides affect both contrasts the
   same way, so they cancel; that is why the experiment does not need to reach steady
-  state. Demo: coolant slope -1.22 → -0.76 (true after wear: -0.84). Before the
+  state. Demo: coolant slope -1.22 → -0.76 (true after wear: -0.70). Before the
   experiment the plan said 8.5 % and the plant truth was 18.8 %; afterwards the plans agree
   with plant truth within about 1.5 points (8.5 vs 9.4, 8.4 vs 10.6).
   The twin knows what it does not know, and designs the experiment to find out.
@@ -259,7 +259,7 @@ only about half the time.
 
 **"Why PCMCI and not NOTEARS / a neural causal model?"**
 NOTEARS assumes i.i.d. samples and gives no error control. PCMCI is built for
-autocorrelated time series, gives p-values with FDR control, and is fast: 1.6 s
+autocorrelated time series, gives p-values with FDR control, and is fast: about 2.5 s
 for 20k rows × 12 variables on a CPU. We need speed because the graph is rebuilt
 in the loop.
 
@@ -272,10 +272,10 @@ boosting if a plant needs it. The rollout code does not change.
 
 **"How do you know the recommendation is right?"**
 In the benchmark every plan is replayed on the true plant (500 Monte-Carlo paths).
-{{REC}}
+83 % of plans bring the true risk under 10 % (93 % within Monte-Carlo slack), against 47 % (53 %) for a GBM-guided search with the same effort metric. Mean true risk after the plan: 8.9 % against 12.8 %.
 
 **"What if the machine changes?"**
-Section 7. {{DRIFT}} The twin re-levels immediately, flags what is unverified, and can
+Section 7. Median detection 9 min (2 false alarms in 240 clean hours); acoustic sensor drift: median 7 min, worst 8 min, 8/10 as non-causal channel; bearing wear: median 12 min, worst 391 min, 10/10 as machine; coolant pump wear: median 10 min, worst 13 min, 10/10 as machine; fan controller fault: median 6 min, worst 17 min, 10/10 as machine. The twin re-levels immediately, flags what is unverified, and can
 run the experiment that verifies it.
 
 **"Why does the twin's first plan after a fault miss the target on the plant?"**
@@ -300,5 +300,5 @@ scores both: the right link must go, and nothing else may change.
 
 **"GPU? Token usage?"**
 None. No LLM is in the loop, so there are zero tokens. Everything runs on a laptop
-CPU: discovery under 2 s, one what-if under 10 ms, a full plan search 3-4 s, a drift
+CPU: discovery about 2.5 s, one what-if about 13 ms, a full plan search about 6 s, a drift
 check about 3 ms per batch. The server uses about 190 MB of RAM.

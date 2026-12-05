@@ -25,7 +25,14 @@ the experiment that settles the question.
 Thresholds were tuned on plants 1-4; everything below is on plants 101-110. Ground truth comes
 from the plant simulator, which the engine never reads (see *Why a simulator*).
 
-{{HEADLINE}}
+| CausalTwin | Measure | Baseline |
+|---|---|---|
+| **0.98** | causal-graph F1 on unseen plants | pairwise Granger 0.42 |
+| **1.3 pt** | error on effect of an intervention | GBM what-if 8.2 pt |
+| **83 %** | plans that really bring risk under 10 % on the plant | GBM-guided 47 % |
+| **9 min** | median time to detect a mechanism change | 2 false alarms in 240 clean hours |
+
+Beyond the risk number: every downstream sensor's response to a move is predicted within 0.02 σ of the plant's true change, with the sign right in 100 % of cases that changed. When a fault breaks a causal link, the right link is removed on 10/10 plants (median 3 h), and after the 30 other faults no true link is lost and none invented (30/30).
 
 Full tables: [`results/benchmark.md`](results/benchmark.md), or the **Evidence** tab in the app.
 

@@ -244,7 +244,7 @@ pres.addSection({ title: "Solution overview" });
   arrow(s, 7.5, y1 + 0.5, 7.9, y1 + 0.5, { name: "a3" });
   arrow(s, 10.1, y1 + 0.5, 10.5, y1 + 0.5, { name: "a4" });
   const y2 = 3.55;
-  box(5.3, y2, 2.2, 0.95, "What-if", "risk with 90 % band, 8 ms");
+  box(5.3, y2, 2.2, 0.95, "What-if", `risk and sensors, ${costOf("One what-if")}`);
   box(7.9, y2, 2.2, 0.95, "Smallest intervention", "grid, pairs, bisection");
   box(10.5, y2, 2.23, 0.95, "Explanations", "path shares, verdicts");
   arrow(s, 9.0, y1 + bh, 6.4, y2, { name: "b1" });
@@ -281,7 +281,7 @@ pres.addSection({ title: "Solution overview" });
   const notes = [
     ["1", "Causal graph", "Learned from data. Edge width = strength, dashed = unstable. The drifted node is amber."],
     ["2", "Fault risk", "Twin estimate with its 90 % band, next to the GBM predictor and, in simulation only, the plant truth."],
-    ["3", "Smallest intervention", "Ranked plans with the causal paths they act through, and a warning when they rely on a slope not yet re-measured."],
+    ["3", "Smallest intervention", "A one-sentence answer, then ranked plans with their causal paths and a warning when a slope is not yet re-measured."],
     ["4", "Correlation vs intervention", "Each variable's correlation beside its real effect. The traps are marked."],
   ];
   notes.forEach(([k, t, d], i) => {
@@ -305,7 +305,7 @@ pres.addSection({ title: "Solution overview" });
     ["explain.py · experiment.py", "Path attribution, verdicts, switchback experiment design"],
     ["plant.py · ingest.py", "Ground-truth CNC spindle simulator and historian ingestion"],
     ["server/ · web/", "FastAPI API and a hand-built ISA-101 operator HMI"],
-    ["benchmarks/ · tests/", `Held-out evaluation on ${testSeeds} unseen plants and 12 behavioural tests`],
+    ["benchmarks/ · tests/", `Held-out evaluation on ${testSeeds} unseen plants and 13 behavioural tests`],
   ];
   mods.forEach(([m, d], i) => {
     const col = i % 2, r = Math.floor(i / 2);
@@ -325,7 +325,7 @@ pres.addSection({ title: "AI approach" });
     ["1", "Causal discovery", "What causes what?", "Block-PCMCI (Runge et al., 2019). Tests all lags of a variable jointly, so slow, collinear plant signals do not hide true links. Logistic likelihood-ratio test with Nagelkerke R² for the rare fault event. Benjamini-Hochberg FDR at α = 1e-4."],
     ["2", "Causal digital twin", "What if we change X?", "A structural causal model on the discovered graph: ridge mechanisms per node and a logistic per-minute hazard for the fault. do(X = x) overwrites X at every step; risk = P(at least one trip in 60 min) by Monte Carlo, with an 8-twin bootstrap band."],
     ["3", "Intervention search", "What is the smallest fix?", "Only actionable levers, within limits. Every lever on a 33-point grid, then pairs and triples toward the helpful limit, then bisection to the smallest move. Aims 1.5 pt inside the target to absorb model error."],
-    ["4", "Self-correction", "Is the twin still right?", "Watches each mechanism's residual. On a shift it finds the change point, re-levels the mechanism at once, flags its slopes as unverified, and offers a switchback experiment that measures and recalibrates them."],
+    ["4", "Self-correction", "Is the twin still right?", "Watches each mechanism's residual. On a shift it finds the change point, re-levels the mechanism at once, flags its slopes as unverified, and offers a switchback experiment that measures and recalibrates them. If a link breaks, it re-tests the node's causes and updates the graph."],
   ];
   cards.forEach(([k, t, q, d], i) => {
     const x = MX + i * 3.06, y = 1.8, w = 2.9, h = 4.9;
@@ -372,14 +372,14 @@ pres.addSection({ title: "AI approach" });
     body(s, x + 0.25, 2.8, 3.45, 1.9, lines, { size: 12, name: "story body " + t });
   };
   step(MX, "Pump wear injected", "00:00", [
-    bl("Each L/min of coolant now removes 30 % less heat."),
+    bl("Each L/min of coolant now removes about 40 % less heat."),
     bl("The engine is not told.", true)], "FFFFFF", RULE);
   step(MX + 4.06, "Drift detected", "00:13 ALARM · ONSET 00:01", [
     bl("Bearing mechanism residual shifts; onset found by maximum-likelihood change point."),
     bl("Twin re-levelled at once; coolant slope flagged unverified.", true)], "FBF3E0", HEX.accent3);
   step(MX + 8.12, "Slope re-identified", "8-H SWITCHBACK", [
     bl("Coolant ±10 % in 30-min blocks, other settings held."),
-    bl("Ratio of measured to simulated contrast rescales the slope from -1.22 to -0.76. True value: -0.84.", true)], "E6EDF4", HEX.accent1);
+    bl("Ratio of measured to simulated contrast rescales the slope from -1.22 to -0.76. True value: -0.70.", true)], "E6EDF4", HEX.accent1);
   arrow(s, MX + 3.9, 3.3, MX + 4.06, 3.3, { name: "s1" });
   arrow(s, MX + 7.96, 3.3, MX + 8.12, 3.3, { name: "s2" });
   // before / after numbers
@@ -417,7 +417,7 @@ pres.addSection({ title: "AI approach" });
   body(s, rx, 2.02 + rh + 0.15, rw, 1.6, [
     bl("SC-206's causes re-tested on 360 post-change rows: TI-205 → SC-206 explains nothing (p = 0.89)."),
     bl("Removed only because the test would have seen it at half its old strength with 99.9 % certainty."),
-    bl(`Benchmark: right link removed on ${F.structure_fan_ok}/${F.structure_fan_n} plants; no false change after the ${F.structure_other_n} other faults (${F.structure_other_ok}/${F.structure_other_n}).`, true),
+    bl(`Benchmark: right link removed on ${F.structure_fan_ok}/${F.structure_fan_n} plants; after the other ${F.structure_other_n} faults no true link lost, none invented (${F.structure_other_ok}/${F.structure_other_n}).`, true),
   ], { size: 12, name: "upd body" });
   s.addNotes("Two things a correlational system cannot do. Left: a causal claim tested the only way it can be, by intervention. Right: when a mechanism breaks rather than drifts, the engine re-tests that node's causes on post-change data alone and the graph itself changes. Pump wear only weakens the coolant link (to 58 %), and the power rule keeps it.");
 }
@@ -536,7 +536,7 @@ pres.addSection({ title: "Close" });
   const items = [
     ["Per-asset engines", "Each asset gets its own small graph; the API is stateless per engine, so assets scale horizontally."],
     ["Real tags in a day", "A line plugs in by mapping its historian tags, limits and costs in schema.py. No retraining pipeline, no GPU."],
-    ["Bigger graphs", "Process tiers cut the search; discovery is 1.7 s for 12 variables and grows with variables × lags."],
+    ["Bigger graphs", `Process tiers cut the search; discovery takes ${costOf("Causal discovery")} for 12 variables and grows with variables × lags.`],
     ["Next", "Nonlinear mechanisms where a plant needs them (the rollout code does not change) and multi-asset links."],
   ];
   items.forEach(([t, d], i) => {
