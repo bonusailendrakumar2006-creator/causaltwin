@@ -21,6 +21,15 @@ WEB = ROOT / "web"
 RESULTS = ROOT / "results"
 
 app = FastAPI(title="CausalTwin", docs_url="/api/docs")
+
+
+@app.middleware("http")
+async def revalidate(request, call_next):
+    """The HMI is a handful of small files: always revalidate so a restarted server never
+    runs against a stale script in the operator's browser."""
+    response = await call_next(request)
+    response.headers["Cache-Control"] = "no-cache"
+    return response
 engine = Engine(seed=int(os.environ.get("CT_SEED", 21)))
 
 

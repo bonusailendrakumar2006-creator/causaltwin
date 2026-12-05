@@ -161,11 +161,27 @@ async function simulate() {
   const chart = svgEl("svg", { id: "wichart" });
   box.append(chart);
   trajChart(chart, w.traj.bearing_temp, "TI-205 bearing temperature", "°C");
+  box.append(downstreamTable(w.downstream));
   for (const [k, paths] of Object.entries(w.paths)) {
     const txt = paths.length ? paths.map(p => `${p.path.join(" → ")}  ${Math.round(p.share * 100)} %`).join("    ") : "no causal path to XA-300";
     box.append(h("div", { class: "info", style: "border:0;padding:4px 0" }, `${tagOf(k)}: ${txt}`));
   }
   for (const u of w.unverified) box.append(unverifiedWarn(u));
+}
+
+const mn = s => String(s).replace(/^-/, "−");
+function downstreamTable(rows) {
+  const d = (x, unit) => x == null ? "--" : `${x >= 0 ? "+" : "−"}${Math.abs(x) < 0.005 ? "0.00" : Math.abs(x).toPrecision(2)} ${U(unit)}`;
+  const t = h("table", { class: "ds" }, h("tr", {}, h("th", {}, "After 60 min"), h("th", {}, "Twin Δ"), h("th", {}, "90 % band"), h("th", {}, "Plant truth* Δ")));
+  for (const r of rows) {
+    const n = node(r.var), inBand = r.true == null || (r.true >= r.lo - 0.02 * Math.abs(r.lo) - 1e-3 && r.true <= r.hi + 0.02 * Math.abs(r.hi) + 1e-3);
+    t.append(h("tr", { class: r.downstream ? "" : "off", title: r.downstream ? "downstream of the move in the causal graph" : "no causal path from the move: the graph says it stays put" },
+      h("td", { class: "tag" }, n.tag),
+      h("td", { class: "n" }, d(r.twin, n.unit)),
+      h("td", { class: "n band" }, r.downstream ? `${mn(r.lo.toPrecision(2))} … ${mn(r.hi.toPrecision(2))}` : "no causal path"),
+      h("td", { class: "n" + (inBand ? "" : " out") }, d(r.true, n.unit))));
+  }
+  return t;
 }
 
 function unverifiedWarn(u) {
@@ -185,6 +201,7 @@ async function search() {
     box.append(h("p", { class: "hint" }, `Twin risk ${pct(r.baseline)} % is already below ${pct(target, 0)} %. No action needed.`));
     return;
   }
+  if (r.summary.length) box.append(h("div", { class: "answer" }, ...r.summary.map(t => h("p", {}, t))));
   r.plans.forEach((p, i) => {
     const plan = h("div", { class: "plan" },
       h("div", { class: "ph" }, h("span", { class: "id" }, "ABC"[i]),
@@ -203,7 +220,7 @@ async function search() {
     for (const u of p.unverified) plan.append(unverifiedWarn(u).firstChild);
     box.append(plan);
   });
-  if (r.no_effect.length) {
+  if (r.no_effect.length && !r.summary.length) {
     box.append(h("div", { class: "noeffect" }, "No meaningful effect at any setting: ",
       ...r.no_effect.flatMap((n, i) => [i ? ", " : "", h("b", {}, tagOf(n))]),
       ". They correlate with trips, so a correlational model would suggest them."));
@@ -253,6 +270,29 @@ function renderModel() {
   }
 }
 
+async function runExperiment() {
+  const v = $("#explever").value;
+  const x = await api("/api/experiment", { var: v });
+  S = await api("/api/state"); render();
+  const box = $("#expout"); box.innerHTML = "";
+  const a = S.actionable.find(q => q.name === v);
+  box.append(h("p", { class: "expsum" }, `${tagOf(v)} switched ±${Math.round(x.delta * 100)} % around ${fmt(x.base, a.unit)} ${U(a.unit)} in 30-min blocks for ${x.minutes / 60} h on a copy of the line. `,
+    h("b", {}, `Graph confirmed on ${x.agree}/${Object.keys(x.effects).length} sensors, contradicted on ${x.contradicted}`),
+    x.unresolved ? ` (${x.unresolved} predicted effect${x.unresolved > 1 ? "s" : ""} too small to resolve in ${x.minutes / 60} h)` : "", "; ",
+    h("b", {}, `twin's predicted effect inside the measured 95 % interval on ${x.consistent}/${Object.keys(x.effects).length}`), "."));
+  const t = h("table", {}, h("tr", {}, ...["Sensor", "Graph says", "Measured effect (high − low blocks)", "95 % interval", "Twin predicted", ""].map(c => h("th", {}, c))));
+  for (const [n, e] of Object.entries(x.effects)) {
+    const nd = node(n);
+    t.append(h("tr", {}, h("td", { class: "tag" }, nd.tag, h("div", { class: "sub" }, nd.label)),
+      h("td", {}, e.predicted ? "downstream" : "no path", h("div", { class: "sub" }, e.graph)),
+      h("td", { class: "n" }, `${e.effect >= 0 ? "+" : "−"}${Math.abs(e.effect).toPrecision(2)} ${U(nd.unit)}${e.moved ? "" : "  (n.s.)"}`),
+      h("td", { class: "n" }, `${mn((e.effect - 1.96 * e.se).toPrecision(2))} … ${mn((e.effect + 1.96 * e.se).toPrecision(2))}`),
+      h("td", { class: "n" }, Math.abs(e.twin) < 5e-4 ? "0" : `${e.twin >= 0 ? "+" : "−"}${Math.abs(e.twin).toPrecision(2)}`),
+      h("td", { class: e.consistent ? "ok" : "bad" }, e.consistent ? "consistent" : "twin outside")));
+  }
+  box.append(t);
+}
+
 // ------------------------------------------------------------ evidence
 async function loadBench() {
   const box = $("#bench");
@@ -283,6 +323,7 @@ $("#live").addEventListener("click", () => {
 $("#inject").addEventListener("click", async () => { S = await api("/api/inject", { mode: $("#faultmode").value }); render(); });
 $("#reset").addEventListener("click", async () => { S = await api("/api/reset", {}); render(); });
 $("#recbtn").addEventListener("click", search);
+$("#expbtn").addEventListener("click", runExperiment);
 $("#simbtn").addEventListener("click", simulate);
 $("#simreset").addEventListener("click", () => { touched.clear(); renderLevers(); $("#wiout").innerHTML = ""; });
 document.querySelectorAll(".views button").forEach(b => b.addEventListener("click", () => {
@@ -297,11 +338,17 @@ window.addEventListener("resize", () => { if (S) { renderGraph(); renderRisk(); 
   S = await api("/api/state");
   const sel = $("#faultmode");
   for (const [k, v] of Object.entries(S.fault_modes)) sel.append(h("option", { value: k, title: v }, k.replace(/_/g, " ")));
+  if (S.faults_active && S.faults_active.length) sel.value = S.faults_active.at(-1);
+  for (const a of S.actionable) $("#explever").append(h("option", { value: a.name }, `${a.tag} ${a.label}`));
   render();
   // deep links for kiosk screens: #model, #evidence, #search
   const hash = location.hash.slice(1);
   if (hash === "model" || hash === "evidence") document.querySelector(`.views button[data-view="${hash}"]`).click();
   if (hash === "search") search();
+  if (hash === "experiment") {   // kiosk/screenshot view: the check on top
+    $("#model").prepend($(".exp"));
+    document.querySelector('.views button[data-view="model"]').click(); $("#explever").value = "coolant_flow"; await runExperiment();
+  }
   // bootstrap stability finishes in the background; pick it up once
   if (!S.stability_ready) setTimeout(async () => { if (!pending) { S = await api("/api/state"); render(); } }, 20000);
 })();

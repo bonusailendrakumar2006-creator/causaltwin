@@ -109,6 +109,8 @@ const wif = sec("Intervention effects").rows; // [method, MAE, corr, sign, inert
 const rec = sec("Recommendations").rows;     // [planner, <=10, <=12, before->after, effort, twin err]
 const drift = sec("Drift").rows;             // [mode, detected, latency, kind, false]
 const cost = sec("Cost").rows;
+const F = B.facts;                           // downstream error, structure-update counts
+const ds = sec("Downstream").rows;
 const f1 = (i) => parseFloat(disc[i][3]);
 const testSeeds = B.config.test_seeds.length;
 const costOf = (k) => cost.find((r) => r[0].startsWith(k))[1];
@@ -212,10 +214,10 @@ pres.addSection({ title: "Problem and context" });
   table(s, [
     ["Expected output", "", "How CausalTwin delivers it", "Evidence"],
     ["Working causal AI engine", ok, "Block-PCMCI time-series causal discovery with FDR control and bootstrap stability", `F1 ${disc[0][3].split(" ")[0]} on ${testSeeds} unseen plants`],
-    ["Dynamic causal graph", ok, "Rebuilt every 12 h and on drift; edge changes logged; stability drawn on every link", "Operate and Model views"],
-    ["What-if simulator", ok, "Structural causal model, do(X = x) rollouts, 8-twin ensemble for a 90 % band", `${wif[0][1]} pt error vs ${wif[1][1]} pt`],
-    ["Intervention recommendations", ok, "Smallest-effort plan over actionable levers within limits", `${rec[0][1]} reach target vs ${rec[1][1]}`],
-    ["Confidence and explanations", ok, "Causal-path shares, correlation vs intervention verdicts, unverified-slope warnings", "On every plan"],
+    ["Dynamic causal graph", ok, "Rebuilt every 12 h; after a change, the node's causes are re-tested on new data and a broken link is removed", `${F.structure_fan_ok}/${F.structure_fan_n} broken links found, ${F.structure_other_ok}/${F.structure_other_n} no false change`],
+    ["What-if simulator", ok, "do(X = x) on the structural causal model: risk and every downstream sensor, with a 90 % band", `risk ${wif[0][1]} pt error vs ${wif[1][1]}; sensors ${F.downstream_err_sd.toFixed(2)} σ`],
+    ["Intervention recommendations", ok, "Smallest plan within limits, stated as \"raise X by n % → risk a → b; Z negligible\"", `${rec[0][1]} reach target vs ${rec[1][1]}`],
+    ["Confidence and explanations", ok, "Path shares, correlation vs intervention verdicts, unverified-slope flags, interventional check", "On every plan"],
     ["Demo on simulated data", ok, "CNC spindle line with planted traps, 14-day historian export, live fault injection", "Live app"],
   ], { x: MX, y: 1.8, w: W - 2 * MX, colW: [2.9, 0.9, 6.0, 2.333], rowH: 0.62, size: 13, boldFirst: true, name: "mapping table" });
   s.addNotes("Map each expected output of the problem statement to a module and a measured result. Point out the evidence column: nothing here is a claim without a number.");
@@ -299,7 +301,7 @@ pres.addSection({ title: "Solution overview" });
     ["discovery.py", "Block-PCMCI: PC1 + MCI stages, F-test and logistic likelihood-ratio block tests, BH-FDR, bootstrap stability"],
     ["twin.py", "Structural causal model, do() rollouts with common random numbers, bootstrap ensemble"],
     ["recommend.py", "Smallest-effort intervention search with a safety margin"],
-    ["engine.py", "Streaming, rebuilds, drift change-point detection, experiment-based re-identification"],
+    ["engine.py", "Streaming, rebuilds, drift change points, local structure re-test, experiment-based re-identification"],
     ["explain.py · experiment.py", "Path attribution, verdicts, switchback experiment design"],
     ["plant.py · ingest.py", "Ground-truth CNC spindle simulator and historian ingestion"],
     ["server/ · web/", "FastAPI API and a hand-built ISA-101 operator HMI"],
@@ -377,21 +379,47 @@ pres.addSection({ title: "AI approach" });
     bl("Twin re-levelled at once; coolant slope flagged unverified.", true)], "FBF3E0", HEX.accent3);
   step(MX + 8.12, "Slope re-identified", "8-H SWITCHBACK", [
     bl("Coolant ±10 % in 30-min blocks, other settings held."),
-    bl("Ratio of measured to simulated contrast rescales the slope from -1.22 to -0.75. True value: -0.84.", true)], "E6EDF4", HEX.accent1);
+    bl("Ratio of measured to simulated contrast rescales the slope from -1.22 to -0.76. True value: -0.84.", true)], "E6EDF4", HEX.accent1);
   arrow(s, MX + 3.9, 3.3, MX + 4.06, 3.3, { name: "s1" });
   arrow(s, MX + 7.96, 3.3, MX + 8.12, 3.3, { name: "s2" });
   // before / after numbers
   panel(s, MX, 5.05, W - 2 * MX, 1.65, "before after panel");
-  s.addText("TWIN vs PLANT TRUTH, AVERAGE GAP OVER THE RECOMMENDED PLANS", { x: MX + 0.3, y: 5.2, w: 9, h: 0.3, fontSize: 10, bold: true, color: HEX.accent4, charSpacing: 2, margin: 0, isTextBox: true, objectName: id("ba head") });
+  s.addText("TWIN vs PLANT TRUTH ON THE RECOMMENDED PLANS", { x: MX + 0.3, y: 5.2, w: 9, h: 0.3, fontSize: 10, bold: true, color: HEX.accent4, charSpacing: 2, margin: 0, isTextBox: true, objectName: id("ba head") });
   s.addText([{ text: "Before the experiment   ", options: { fontSize: 13, color: HEX.dk1 } },
-    { text: "6.7 pt", options: { fontSize: 26, bold: true, color: HEX.accent2 } },
-    { text: "    every plan is flagged as relying on an unverified slope", options: { fontSize: 12, color: HEX.accent4 } }],
+    { text: "10.3 pt", options: { fontSize: 26, bold: true, color: HEX.accent2 } },
+    { text: "    twin 8.5 %, plant 18.8 %: the plan is flagged as resting on an unverified slope", options: { fontSize: 12, color: HEX.accent4 } }],
     { x: MX + 0.3, y: 5.5, w: 11.8, h: 0.55, margin: 0, valign: "middle", isTextBox: true, objectName: id("ba before") });
   s.addText([{ text: "After the experiment      ", options: { fontSize: 13, color: HEX.dk1 } },
-    { text: "2.2 pt", options: { fontSize: 26, bold: true, color: HEX.accent1 } },
-    { text: "    what remains sits on the fan slope, which is still flagged", options: { fontSize: 12, color: HEX.accent4 } }],
+    { text: "1.5 pt", options: { fontSize: 26, bold: true, color: HEX.accent1 } },
+    { text: "    twin 8.5 % and 8.4 %, plant 9.4 % and 10.6 %", options: { fontSize: 12, color: HEX.accent4 } }],
     { x: MX + 0.3, y: 6.05, w: 11.8, h: 0.55, margin: 0, valign: "middle", isTextBox: true, objectName: id("ba after") });
-  s.addNotes("This is the differentiator. A predictive model silently goes stale. CausalTwin localises the change to one mechanism, tells the operator which numbers it can no longer vouch for, and designs the experiment that restores them. Numbers are from the scripted demo run on plant seed 21: onset 00:01, alarm 00:13; best plan before the experiment was twin 8.5 % vs plant 17.9 %.");
+  s.addNotes("This is the differentiator. A predictive model silently goes stale. CausalTwin localises the change to one mechanism, tells the operator which numbers it can no longer vouch for, and designs the experiment that restores them. Numbers are from the scripted demo run on plant seed 21: onset 00:01, alarm 00:13; best plan before the experiment was twin 8.5 % vs plant 18.8 %; after it, two plans at 8.5 % and 8.4 % against plant 9.4 % and 10.6 % (mean gap 1.5 pt). If a link breaks rather than weakens, the node's causes are re-tested on post-change data and the link is removed from the graph.");
+}
+
+// ======================================================= 10b graph tested and updated
+{
+  const s = content("AI approach", "Intervention, not correlation", "The graph is tested by experiment, and it updates itself");
+  // left: interventional check (screenshot 2400 x 860)
+  const lw = 6.05, lh = lw * 860 / 2400;
+  head(s, MX, 1.7, lw, "1  Interventional check, FC-203 on a sandbox copy", "exp head");
+  s.addImage({ path: IMG("exp-check.png"), x: MX, y: 2.02, w: lw, h: lh, objectName: id("exp shot") });
+  s.addShape(pres.shapes.RECTANGLE, { x: MX, y: 2.02, w: lw, h: lh, fill: { type: "none" }, line: { color: RULE, width: 0.75 }, objectName: id("exp frame") });
+  body(s, MX, 2.02 + lh + 0.15, lw, 1.6, [
+    bl("Coolant switched ±10 % in randomised 30-min blocks for 16 h."),
+    bl("Graph confirmed on 9/9 sensors: the 4 it calls downstream moved, the 5 with no path did not."),
+    bl("Twin's predicted effect inside the measured 95 % interval on 9/9.", true),
+  ], { size: 12, name: "exp body" });
+  // right: graph update (screenshot 1280 x 720)
+  const rx = MX + lw + 0.45, rw = W - MX - rx, rh = rw * 720 / 1280;
+  head(s, rx, 1.7, rw, "2  Fan controller sticks: the graph loses a link", "upd head");
+  s.addImage({ path: IMG("graph-update.png"), x: rx, y: 2.02, w: rw, h: rh, objectName: id("upd shot") });
+  s.addShape(pres.shapes.RECTANGLE, { x: rx, y: 2.02, w: rw, h: rh, fill: { type: "none" }, line: { color: RULE, width: 0.75 }, objectName: id("upd frame") });
+  body(s, rx, 2.02 + rh + 0.15, rw, 1.6, [
+    bl("SC-206's causes re-tested on 360 post-change rows: TI-205 → SC-206 explains nothing (p = 0.89)."),
+    bl("Removed only because the test would have seen it at half its old strength with 99.9 % certainty."),
+    bl(`Benchmark: right link removed on ${F.structure_fan_ok}/${F.structure_fan_n} plants; no false change after the ${F.structure_other_n} other faults (${F.structure_other_ok}/${F.structure_other_n}).`, true),
+  ], { size: 12, name: "upd body" });
+  s.addNotes("Two things a correlational system cannot do. Left: a causal claim tested the only way it can be, by intervention. Right: when a mechanism breaks rather than drifts, the engine re-tests that node's causes on post-change data alone and the graph itself changes. Pump wear only weakens the coolant link (to 58 %), and the power rule keeps it.");
 }
 
 // ======================================================= 11 results
@@ -436,6 +464,7 @@ pres.addSection({ title: "Impact and demo" });
     ["Correct effect of an action (sign and size)", N, N, Y],
     ["Smallest set of moves that meets a risk target", N, N, Y],
     ["Confidence band on every answer", N, N, Y],
+    ["Predicts every downstream sensor, not one score", N, N, Y],
     ["Notices which mechanism changed, and re-learns it", N, N, Y],
   ], { x: MX, y: 1.8, w: 7.6, colW: [3.85, 1.35, 1.1, 1.3], rowH: 0.5, size: 13, name: "diff table" });
   panel(s, 8.5, 1.8, 4.23, 4.9, "value panel", "F7F7F4");
@@ -458,7 +487,7 @@ pres.addSection({ title: "Impact and demo" });
     ["+6 h", "Drift alarm on TI-205, onset found, twin re-levelled"],
     ["Search", "Plans with paths and an unverified-slope warning"],
     ["Apply, then Identify", "8-h switchback recalibrates the coolant slope"],
-    ["Search again", "Twin and plant truth agree; Evidence tab"],
+    ["Search again", "Twin and plant truth agree; interventional check; Evidence"],
   ];
   steps.forEach(([t, d], i) => {
     const x = MX + i * 2.03, y = 2.2;

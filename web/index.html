@@ -120,6 +120,11 @@
     <h2>Causal links <span class="meta">block-PCMCI, FDR-corrected · gain = steady-state effect through this link alone</span></h2>
     <table id="edgetable"></table>
   </section>
+  <section class="panel wide exp">
+    <h2>Interventional check <span class="meta">correlation can fake a link; an intervention cannot · randomised switchback on a sandbox copy of the line</span></h2>
+    <div class="controls"><label>Lever <select id="explever"></select></label><button id="expbtn" class="primary">Run switchback (16 h, sandbox)</button></div>
+    <div id="expout"><p class="hint">Moves one lever up and down in randomised 30-min blocks on a copy of the line, measures which sensors respond, and checks both the graph (which sensors should move) and the twin (by how much).</p></div>
+  </section>
   <section class="panel wide">
     <h2>Drift register</h2>
     <div id="driftreg"></div>

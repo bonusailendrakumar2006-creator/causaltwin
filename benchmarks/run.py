@@ -19,6 +19,7 @@ import pandas as pd
 
 from causaltwin.baselines import Predictor, corr_graph, granger
 from causaltwin.discovery import PCMCI
+from causaltwin.explain import descendants
 from causaltwin.engine import Engine
 from causaltwin.ingest import align
 from causaltwin.plant import TRUE_EDGES, Plant
@@ -81,6 +82,7 @@ def run_seed(seed, n_states=6, n_rec=3):
     df = align(sensors, events, service_age0=30.0)[NAMES]
     X = df.to_numpy()
     res = {"seed": seed, "faults": int(df[TARGET].sum())}
+    sd = df.std()
 
     t = time.perf_counter()
     g = PCMCI().fit(X, NAMES, binary=(TARGET,), exogenous=ROOTS)
@@ -114,6 +116,18 @@ def run_seed(seed, n_states=6, n_rec=3):
         res.setdefault("t_whatif", []).append((time.perf_counter() - t) / (len(moves) + 1))
         tr0 = plant.true_risk(None, H, 500)
         g0 = pred.risk(cur)
+        # downstream: every sensor's change after the horizon, twin vs plant
+        _, traj = twin.simulate(hist, [{}] + moves, H, 300)
+        for k, m in enumerate(moves):
+            truth = plant.true_effect(m, H, 300)
+            reach = descendants(g, next(iter(m)))
+            for n, dv in truth.items():
+                if n in m or BY_NAME[n].role in ("setpoint", "exogenous"):
+                    continue
+                j = NAMES.index(n)
+                res.setdefault("downstream", []).append({
+                    "var": next(iter(m)), "node": n, "true": dv, "sd": float(sd[n]), "graph": n in reach,
+                    "twin": float(traj[k + 1, -5:, j].mean() - traj[0, -5:, j].mean())})
         for k, m in enumerate(moves):
             (v, x), = m.items()
             rows.append({"var": v, "true": plant.true_risk(m, H, 500) - tr0,
@@ -149,26 +163,43 @@ def run_seed(seed, n_states=6, n_rec=3):
     return res
 
 
-def drift_trial(seed, mode, clean_hours=24):
+TARGET_NODE = {"coolant_pump_wear": "bearing_temp", "bearing_wear": "vibration",
+               "acoustic_sensor_drift": "acoustic_level", "fan_controller_fault": "fan_speed"}
+# What a correct graph update looks like after each fault. Only the fan fault breaks a link.
+TRUE_EDGE_CHANGES = {"fan_controller_fault": {("edge-", "TI-205", "SC-206")}}
+FAULTS = list(TARGET_NODE)
+
+
+def drift_trial(seed, mode, clean_hours=24, watch_hours=12):
     e = Engine(seed=seed, boot=0)
-    false_alarms = 0
     for _ in range(clean_hours * 4):
         e.advance(15)
     false_alarms = len(e.drift)
     e.drift.clear()
     e.inject(mode)
     t0 = e.now
-    target = {"coolant_pump_wear": "bearing_temp", "bearing_wear": "vibration",
-              "acoustic_sensor_drift": "acoustic_level"}[mode]
+    target = TARGET_NODE[mode]
     latency = None
-    for _ in range(48):
+    struct_h = None
+    truth = TRUE_EDGE_CHANGES.get(mode, set())
+    for _ in range(watch_hours * 4):
         e.advance(15)
-        if target in e.drift:    # alarm time as a minute-by-minute monitor would raise it
+        if latency is None and target in e.drift:    # alarm time as a minute-by-minute monitor would raise it
             latency = int((pd.Timestamp(e.drift[target]["detected"]) - t0) / pd.Timedelta(minutes=1))
-            break
+        edges = {(j["kind"], *_edge_tags(j["text"])) for j in e.changelog if j["kind"] in ("edge-", "edge+")
+                 and pd.Timestamp(j["t"]) > t0}
+        if truth and struct_h is None and truth <= edges:
+            struct_h = round((e.now - t0) / pd.Timedelta(hours=1), 2)
     d = e.drift.get(target, {})
     return {"seed": seed, "mode": mode, "false_alarms_24h": false_alarms, "latency_min": latency,
-            "kind": d.get("kind"), "other_flags": sorted(set(e.drift) - {target})}
+            "kind": d.get("kind"), "other_flags": sorted(set(e.drift) - {target}),
+            "edge_changes": sorted(edges), "structure_ok": edges == truth, "structure_hours": struct_h}
+
+
+def _edge_tags(text):
+    import re
+    m = re.search(r"([A-Z]{2}-\d{3}) → ([A-Z]{2}-\d{3})", text)
+    return m.groups() if m else ("?", "?")
 
 
 def summarise(results, drift, quick):
@@ -196,6 +227,22 @@ def summarise(results, drift, quick):
         s = W[W["var"] == v]
         per_var.append([BY_NAME[v].tag + " " + BY_NAME[v].label, f"{s.true.mean() * 100:+.1f}",
                         f"{s.twin.mean() * 100:+.1f}", f"{s.gbm.mean() * 100:+.1f}"])
+    # downstream effects on every sensor
+    DS = pd.DataFrame([x for r in results for x in r.get("downstream", [])])
+    DS["err"] = (DS.twin - DS.true).abs() / DS.sd
+    DS["moved"] = DS.true.abs() > 0.05 * DS.sd
+    ds_rows = []
+    for name, s_ in list(DS.groupby("node")) + [("all", DS)]:
+        mv = s_[s_.moved]
+        flat = s_[~s_.moved]
+        ds_rows.append([("All sensors" if name == "all" else BY_NAME[name].tag + " " + BY_NAME[name].label),
+                        f"{len(mv)}/{len(s_)}", f"{s_.err.mean():.3f}",
+                        f"{(np.sign(mv.twin) == np.sign(mv.true)).mean() * 100:.0f} %" if len(mv) else "--",
+                        f"{mv.graph.mean() * 100:.0f} %" if len(mv) else "--",
+                        f"{(~flat.graph).mean() * 100:.0f} %" if len(flat) else "--"])
+    ds_err = DS.err.mean()
+    ds_sign = (np.sign(DS[DS.moved].twin) == np.sign(DS[DS.moved].true)).mean()
+
     # recommendations
     R = pd.DataFrame([x for r in results for x in r["rec"]])
     tol = 0.12   # target 10 % plus Monte-Carlo slack of the 500-path truth (SE ~1.3 pt)
@@ -211,13 +258,19 @@ def summarise(results, drift, quick):
     ours_levers = pd.Series([k for m in R.ours for k in m]).value_counts().to_dict()
     # drift
     D = pd.DataFrame(drift)
-    truth_kind = {"coolant_pump_wear": "machine", "bearing_wear": "machine", "acoustic_sensor_drift": "non-causal channel"}
+    truth_kind = {"coolant_pump_wear": "machine", "bearing_wear": "machine", "acoustic_sensor_drift": "non-causal channel",
+                  "fan_controller_fault": "machine"}
     drift_rows = []
     for mode, s in D.groupby("mode"):
         lat = s.latency_min.dropna()
         right = int((s.kind == truth_kind[mode]).sum())
+        ok = int(s.structure_ok.sum())
+        truth = TRUE_EDGE_CHANGES.get(mode)
+        sh = s.structure_hours.dropna()
+        graph_txt = (f"{ok}/{len(s)}: TI-205 → SC-206 removed" + (f", median {sh.median():.1f} h" if len(sh) else "")
+                     if truth else f"{ok}/{len(s)} unchanged")
         drift_rows.append([mode.replace("_", " "), f"{len(lat)}/{len(s)}", f"{lat.median():.0f} min" if len(lat) else "--",
-                           f"{lat.max():.0f} min" if len(lat) else "--", f"{right}/{len(s)} as {truth_kind[mode]}"])
+                           f"{lat.max():.0f} min" if len(lat) else "--", f"{right}/{len(s)} as {truth_kind[mode]}", graph_txt])
     # the clean 24 h before each injection is the same run for every mode of a seed: count it once
     fa = D.drop_duplicates("seed").false_alarms_24h
     fa_txt = f"{int(fa.sum())} false alarms in {len(fa) * 24} clean hours"
@@ -236,6 +289,12 @@ def summarise(results, drift, quick):
             {"value": f"{D[D['mode'] != 'acoustic_sensor_drift'].latency_min.median():.0f} min",
              "label": "median time to detect a mechanism change", "vs": fa_txt},
         ],
+        "facts": {"downstream_err_sd": float(ds_err), "downstream_sign": float(ds_sign),
+                  "structure_fan_ok": int(D[D["mode"] == "fan_controller_fault"].structure_ok.sum()),
+                  "structure_fan_n": int((D["mode"] == "fan_controller_fault").sum()),
+                  "structure_other_ok": int(D[D["mode"] != "fan_controller_fault"].structure_ok.sum()),
+                  "structure_other_n": int((D["mode"] != "fan_controller_fault").sum()),
+                  "structure_fan_hours": float(D.structure_hours.dropna().median()) if D.structure_hours.notna().any() else None},
         "sections": [
             {"title": "1  Causal discovery", "meta": "directed lagged links vs the plant's true 14 edges",
              "columns": ["Method", "Precision", "Recall", "F1", "SHD"], "rows": disc_rows,
@@ -248,16 +307,26 @@ def summarise(results, drift, quick):
                      "Any non-zero effect there is pure confusion of correlation with causation."},
             {"title": "2b  Mean risk change by lever", "meta": "percentage points, same moves",
              "columns": ["Lever", "True", "CausalTwin", "GBM, input edited"], "rows": per_var},
+            {"title": "2c  Downstream effects of the same moves", "meta": "every sensor, 60 min after the move; error in units of that sensor's standard deviation",
+             "columns": ["Sensor", "Moves that really changed it", "Twin error (σ)", "Twin sign right (when it changed)",
+                         "Graph calls it downstream (when it changed)", "Graph calls it unaffected (when it stayed put)"],
+             "rows": ds_rows,
+             "note": "Truth is the plant run twice from the same state with shared random numbers, with and without the move. "
+                     "'Changed' means a true shift above 0.05 σ. A predictive model has no answer to this question at all: "
+                     "it outputs one risk number, not the state of the line."},
             {"title": "3  Recommendations at stressed operating points", "meta": f"{len(R)} high-risk states, target 10 %",
              "columns": ["Planner", "True risk ≤ 10 %", "≤ 12 % (MC slack)", "True risk before → after (%)", "Median effort",
                          "Twin error on plan (pt)"], "rows": rec_rows,
              "note": f"Levers chosen. CausalTwin: {ours_levers}. GBM-guided: {gbm_levers}."},
             {"title": "4  Drift", "meta": "24 clean hours first to count false alarms; latency = when a minute-by-minute monitor raises the alarm",
-             "columns": ["Injected change", "Detected", "Median latency", "Worst latency", "Classified correctly"], "rows": drift_rows,
+             "columns": ["Injected change", "Detected", "Median latency", "Worst latency", "Classified correctly",
+                         "Graph after 12 h"], "rows": drift_rows,
              "note": f"{fa_txt} before injection, across all plants. Pump wear is a step change and is caught in minutes. Bearing "
                      "wear only steepens a slow trend, so on a quiet plant it can take hours to separate from noise. A sensor "
                      "drift on a node with no causal path to the fault is reported as an instrument issue and does not move "
-                     "the risk; it is misread as a machine change only when discovery adds a false link out of that sensor."},
+                     "the risk; it is misread as a machine change only when discovery adds a false link out of that sensor. "
+                     "The fan-controller fault breaks a causal link: the graph is right only if exactly that link is "
+                     "removed; for the other faults it is right only if no link changes."},
             {"title": "5  Cost", "meta": "laptop CPU, no GPU",
              "columns": ["Step", "Time"],
              "rows": [["Causal discovery, 14 days x 12 variables (20k rows)", f"{M([r['t_discovery'] for r in results]):.2f} s"],
@@ -286,7 +355,7 @@ def main():
               f"F1 {results[-1]['disc']['Block-PCMCI + process tiers (ours)']['f1']:.2f}", flush=True)
     drift = []
     for s in (seeds[:2] if a.quick else seeds):
-        for mode in ("coolant_pump_wear", "bearing_wear", "acoustic_sensor_drift"):
+        for mode in FAULTS:
             drift.append(drift_trial(s, mode))
             print("drift", drift[-1], flush=True)
     out = summarise(results, drift, a.quick)

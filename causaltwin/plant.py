@@ -37,6 +37,8 @@ FAULT_MODES = {
     "coolant_pump_wear": "Coolant pump impeller wear: each L/min removes less heat",
     "bearing_wear": "Accelerated bearing wear: vibration grows faster with service age",
     "acoustic_sensor_drift": "NI-208 microphone drifts +6 dB (sensor fault, not a machine fault)",
+    "fan_controller_fault": "Fan controller fault: in auto mode the enclosure fan sticks near minimum speed and "
+                            "no longer follows bearing temperature (a manual override still works)",
 }
 
 TRUE_EDGES = {
@@ -150,8 +152,9 @@ class Plant:
                  - m.coolant_gain * p["coolant_flow"] - 0.12 * p["fan_speed"])
         pin("bearing_temp", 0.85 * p["bearing_temp"] + 0.15 * eq_bt + g(0.35))
         # Fan is a P-controller on bearing temperature: the classic reverse-causation trap.
-        pin("fan_speed", 0.6 * p["fan_speed"]
-            + 0.4 * np.clip(20 + 2.5 * (p["bearing_temp"] - 55), 10, 100) + g(1.5))
+        # With the controller fault the link bearing_temp -> fan_speed is physically gone.
+        fan_cmd = 12.0 if "fan_controller_fault" in self.faults else np.clip(20 + 2.5 * (p["bearing_temp"] - 55), 10, 100)
+        pin("fan_speed", 0.6 * p["fan_speed"] + 0.4 * fan_cmd + g(1.5))
         pin("vibration", 0.6 * p["vibration"] + 0.4 * (
             0.8 + 0.0012 * p["feed_rate"] + 0.05 * (p["bearing_temp"] - 60)
             + m.wear_rate * p["service_age"]) + g(0.06))
@@ -205,6 +208,22 @@ class Plant:
             h, _, _ = twin._tick(do)
             surv *= 1 - h
         return float(1 - surv.mean())
+
+    def true_effect(self, do: dict, horizon: int = 60, paths: int = 300, seed: int = 0, tail: int = 5):
+        """Ground truth for downstream effects: mean of every sensor over the last `tail` minutes
+        of the horizon, without and with do(), on clones sharing their random numbers."""
+        out = {}
+        for key, d in (("base", None), ("do", do)):
+            twin = self.fork(paths, seed)
+            twin.hold_setpoints = True
+            acc = {n: 0.0 for n in TAGS}
+            for k in range(horizon):
+                twin._tick(d)
+                if k >= horizon - tail:
+                    for n in TAGS:
+                        acc[n] += float(twin.s[n].mean()) / tail
+            out[key] = acc
+        return {n: out["do"][n] - out["base"][n] for n in TAGS}
 
     def fork(self, paths: int, seed: int) -> "Plant":
         c = copy.copy(self)

@@ -133,6 +133,17 @@ Check: the twin learns the coolant gain as **-1.22 °C per L/min** (true value i
 the plant: -1.2) and motor current as **+1.62 °C/A** (true: +1.6), with no access
 to the equations.
 
+**Downstream effects.** The same rollout gives every sensor's trajectory, not only the
+risk. The what-if panel lists each sensor's change 60 minutes after the move, with the
+ensemble band, next to the plant's true change (the plant run twice from the same state with
+shared random numbers, with and without the move). Sensors with no causal path from the
+move are predicted to stay put, and they do. A predictive model cannot answer this question
+at all: it outputs one risk number, not the state of the line.
+
+**Settings held.** Once the operator applies a plan, those settings are part of every
+scenario ("settings held" means the applied plan stays applied), so the risk on screen,
+the what-ifs and the next search all start from the line as it is now.
+
 ## 5. Explanations (`causaltwin/explain.py`)
 
 * **Path attribution.** In a linear SCM an effect travels along directed paths and
@@ -156,9 +167,24 @@ dehumidifier, damping panel), within limits. Effort = Σ cost × |% change|.
    swept toward their helpful limit.
 3. The cheapest working combination is shrunk proportionally by bisection.
 
-Every stage is one batched rollout, so a full search takes about 2 s on a laptop.
-Levers that cannot change the risk at any setting are listed separately. These are
-exactly the ones a correlational model would have recommended.
+Plans aim 1.5 points *inside* the target (about the twin's typical error on a plan), so
+the twin's own error does not leave half of them just over the line. Levers moved by less
+than 2 % are dropped when the plan still works without them.
+
+Every stage is one batched rollout, so a full search takes about 3-4 s on a laptop.
+
+The answer comes back in the form the problem statement asks for:
+
+> Raising FC-203 coolant flow by 65.0 % (15.8 → 26 L/min) and lowering JC-201 spindle load
+> setpoint by 12.6 % (59.5 → 52 %) is predicted to cut the probability of a trip in the next
+> hour from 89 % to 8.5 % (90 % band 6 % to 21 %). Changing MT-102 hall relative humidity or
+> NI-208 acoustic emission level produces negligible improvement: under 0.1 points at any
+> setting. Turning SC-206 down, as its +0.58 correlation with trips suggests, would raise the
+> risk to 98 %.
+
+"Negligible" means the twin's risk curve for that lever is flat (under 1 point) across its
+whole range. These are exactly the levers a correlational model would have recommended. The
+last sentence appears for any lever whose correlation points the wrong way.
 
 ## 7. Living with change (`causaltwin/engine.py`)
 
@@ -166,17 +192,44 @@ The engine streams data in, re-runs discovery every 12 h, and watches every
 mechanism's one-step-ahead residual. A sustained bias (mean |z| > 1.5 over 30 min)
 means **that one mechanism changed** while the rest of the graph is still fine.
 
+* **When did it change?** The alarm time is when a minute-by-minute monitor would fire.
+  The *onset* is estimated separately as the maximum-likelihood step change in the
+  residuals around the alarm (pre-change mean 0, unknown post-change mean). In the demo:
+  pump wear starts at 00:00, onset estimated 00:01, alarm 00:13.
+* **Clean prior.** When the graph is rebuilt after a drift, the changed mechanism's
+  prior is fitted only on rows *before* the onset. Fitting it on a window that mixes both
+  regimes bends its slopes (we saw the coolant gain drift to -1.55 that way). Once most
+  of the 14-day window is post-change, the change is absorbed as the new normal.
+
 * **Machine fault** (e.g. coolant pump wear: each L/min removes less heat).
   The node is re-levelled on post-change data at once (its intercept is
-  re-estimated), so risk is right again within minutes. Its *slopes* cannot be
+  re-estimated, weighted toward the last hour so it follows the current operating
+  point), so risk is right again within minutes. Its *slopes* cannot be
   re-learned yet, because nobody has moved the coolant since the change. The twin
   says so: ensemble members widen those slopes ±50 %, and any plan that relies on
   them carries a warning.
 * **Active identification.** One click runs a planned **switchback experiment** on
-  the line: coolant ±10 % in 30-minute blocks for 8 h, other settings held. The
-  randomised contrast measures the real closed-loop effect, and the twin rescales
-  the slope to match and marks it *verified*. The twin knows what it does not know,
-  and designs the experiment to find out.
+  the line: the lever ±10 % around its *setpoint* in 30-minute blocks for 8 h, other
+  settings held, then the lever is handed back at its setpoint. If the setpoint sits near a
+  limit, the experiment is centred lower so neither arm ever leaves the lever's limits. The twin then runs the
+  **same schedule on itself**. The ratio of the two hi-minus-lo contrasts rescales the
+  slope. Thermal lag, feedback loops and any pinned overrides affect both contrasts the
+  same way, so they cancel; that is why the experiment does not need to reach steady
+  state. Demo: coolant slope -1.22 → -0.76 (true after wear: -0.84). Before the
+  experiment the plan said 8.5 % and the plant truth was 18.8 %; afterwards the plans agree
+  with plant truth within about 1.5 points (8.5 vs 9.4, 8.4 vs 10.6).
+  The twin knows what it does not know, and designs the experiment to find out.
+* **Structure change** (e.g. the enclosure fan's controller sticks in auto and stops
+  following bearing temperature). Re-levelling is not enough here: a causal link broke.
+  Once the changed node has 120 post-change rows (then 240, 480, 960), its parents are
+  re-tested on those rows only. A link is **removed** when the data show no trace of it
+  (p > 0.05) *and* the exact power of that test, computed from the old coefficients at
+  half their strength applied to the parent's actual post-change values, is at least 99 %.
+  The power condition is what keeps a link that only weakened: pump wear cuts the coolant
+  gain to 58 %, the test still sees it, and it stays. A **new** link is added at FDR
+  q < 1e-4. The mechanism is then re-learned on post-change rows with its new parents, and
+  graph rebuilds during the drift keep that local structure. On the demo plant the link
+  TI-205 → SC-206 disappears 6 h after the fault; no other link changes.
 * **Sensor fault** (e.g. the microphone drifts +6 dB). The node has no causal path
   to the fault, so the engine reports an instrument issue and the risk does not
   move. A correlational model raises a false alarm here.
@@ -218,22 +271,34 @@ mechanism class is one function (`Twin.fit`) and can be swapped for gradient
 boosting if a plant needs it. The rollout code does not change.
 
 **"How do you know the recommendation is right?"**
-In the benchmark every plan is replayed on the true plant. 100 % of plans really
-bring risk under target, against 67 % for a GBM-guided search that also used more
-effort.
+In the benchmark every plan is replayed on the true plant (500 Monte-Carlo paths).
+{{REC}}
 
 **"What if the machine changes?"**
-Section 7. Detection takes 15 minutes with zero false alarms in the benchmark. The
-twin re-levels immediately, flags what is unverified, and can run the experiment
-that verifies it.
+Section 7. {{DRIFT}} The twin re-levels immediately, flags what is unverified, and can
+run the experiment that verifies it.
+
+**"Why does the twin's first plan after a fault miss the target on the plant?"**
+Because one slope changed and nobody has moved that lever since, so no data can
+re-learn it. Instead of pretending, the twin widens its band and labels the plan
+*unverified*. One switchback experiment fixes it. That honesty is the point.
 
 **"Hidden confounders?"**
 PCMCI assumes all common causes are measured (causal sufficiency). Humidity is
 exactly such a case, and because ambient temperature is measured, it is handled.
 An unmeasured common cause would show up as a link that the switchback experiment
-fails to confirm. The Sandbox switchback (`/api/experiment`) checks every
-predicted descendant of a lever against an actual randomised test.
+fails to confirm. The **Interventional check** on the Model tab runs a randomised
+switchback on a sandbox copy of the line (16 h, ±10 % in 30-min blocks) and checks two
+things per sensor: did the graph say it would move, and is the twin's predicted effect
+inside the measured 95 % interval. On the demo plant with FC-203: 9/9 and 9/9.
+
+**"Does the causal graph itself ever change, or only the numbers?"**
+It changes. Discovery re-runs every 12 h, and when one mechanism drifts, that node's parents
+are re-tested on post-change data alone (section 7). The fan-controller fault removes
+TI-205 → SC-206; pump wear only weakens FC-203 → TI-205 and the link is kept. The benchmark
+scores both: the right link must go, and nothing else may change.
 
 **"GPU? Token usage?"**
 None. No LLM is in the loop, so there are zero tokens. Everything runs on a laptop
-CPU: discovery 1.6 s, one what-if 8 ms, a full plan search ~2 s.
+CPU: discovery under 2 s, one what-if under 10 ms, a full plan search 3-4 s, a drift
+check about 3 ms per batch. The server uses about 190 MB of RAM.

@@ -55,41 +55,47 @@ class Twin:
         L, T = self.L, len(X)
         idx_all = np.arange(L, T)
         idx = idx_all if rows is None else idx_all[rows]
-        cut = int(len(idx) * (1 - holdout))
-        for j, name in enumerate(self.names):
+        for name in self.names:
             role = BY_NAME[name].role if name in BY_NAME else "state"
             if role in ("setpoint", "clock"):
                 continue
-            parents = self.graph.parents(name)
-            cols = [self.names.index(p) for p in parents]
-            F = _features(X, cols, L, idx)
-            y = X[idx, j]
-            mu, sd = F.mean(0), np.where(F.std(0) > 0, F.std(0), 1.0)
-            A = np.column_stack([np.ones(len(F)), (F - mu) / sd])
-            if name == TARGET:
-                _, w = _logit_ll(A, y)
-                score = _auc(A[cut:] @ _logit_ll(A[:cut], y[:cut])[1], y[cut:]) if cut < len(y) - 10 else float("nan")
-                sigma = 0.0
-            else:
-                w = _ridge(A, y, self.ridge)
-                if cut < len(y) - 10:
-                    w_tr = _ridge(A[:cut], y[:cut], self.ridge)
-                    score = 1 - (y[cut:] - A[cut:] @ w_tr).var() / max(y[cut:].var(), 1e-12)
-                else:
-                    score = float("nan")
-                sigma = float(np.std(y - A @ w))
-            self.mech[name] = Mechanism(name, parents, mu, sd, w, sigma, float(score))
+            self.fit_node(name, X, idx, self.graph.parents(name), holdout)
         return self
+
+    def fit_node(self, name: str, X: np.ndarray, idx: np.ndarray, parents: list[str], holdout: float = 0.2):
+        """Fit one mechanism on rows idx (each row needs L rows of history before it)."""
+        L, j = self.L, self.names.index(name)
+        cut = int(len(idx) * (1 - holdout))
+        cols = [self.names.index(p) for p in parents]
+        F = _features(X, cols, L, idx)
+        y = X[idx, j]
+        mu, sd = F.mean(0), np.where(F.std(0) > 0, F.std(0), 1.0)
+        A = np.column_stack([np.ones(len(F)), (F - mu) / sd])
+        if name == TARGET:
+            _, w = _logit_ll(A, y)
+            score = _auc(A[cut:] @ _logit_ll(A[:cut], y[:cut])[1], y[cut:]) if cut < len(y) - 10 else float("nan")
+            sigma = 0.0
+        else:
+            w = _ridge(A, y, self.ridge)
+            if cut < len(y) - 10:
+                w_tr = _ridge(A[:cut], y[:cut], self.ridge)
+                score = 1 - (y[cut:] - A[cut:] @ w_tr).var() / max(y[cut:].var(), 1e-12)
+            else:
+                score = float("nan")
+            sigma = float(np.std(y - A @ w))
+        self.mech[name] = Mechanism(name, list(parents), mu, sd, w, sigma, float(score))
 
     def update_node(self, name: str, X: np.ndarray, prior: Mechanism,
                     scale: dict[str, float] | None = None, jitter: dict[str, float] | None = None,
-                    rows: np.ndarray | None = None, rng=None):
+                    rows: np.ndarray | None = None, rng=None, halflife: float | None = None):
         """Re-level one mechanism on post-change data.
 
         Slopes come from the prior (optionally rescaled per parent by an experiment, or
         jittered to express that they are unverified since the change); the intercept and
         noise level are re-estimated on the post-change rows. A level shift is identifiable
-        from a few minutes of data, a slope is not until the lever has been moved."""
+        from a few minutes of data, a slope is not until the lever has been moved. With a
+        half-life the level tracks the recent operating point: while a slope is unverified, a
+        level averaged over hours is biased wherever the lever has since moved."""
         L = self.L
         idx = np.arange(L, len(X)) if rows is None else rows
         cols = [self.names.index(p) for p in prior.parents]
@@ -103,7 +109,11 @@ class Twin:
                 f *= 1 + jitter[p] * rng.standard_normal()
             w[sl] *= f
         res = y - A @ w[1:]
-        w[0] = float(res.mean())
+        if halflife:
+            wt = 0.5 ** ((len(res) - 1 - np.arange(len(res))) / halflife)
+            w[0] = float(np.sum(wt * res) / wt.sum())
+        else:
+            w[0] = float(res.mean())
         sigma = float(res.std()) if len(y) > 5 else prior.sigma
         self.mech[name] = Mechanism(name, list(prior.parents), prior.mu, prior.sd, w,
                                     max(sigma, 0.5 * prior.sigma), float("nan"))

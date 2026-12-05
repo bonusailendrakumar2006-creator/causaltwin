@@ -4,16 +4,19 @@
 SpectoV National Hackathon 2026 · AI track · problem statement SNH-AI-01.
 
 A predictive model tells an operator *"a spindle trip is coming, and the fan is running
-fast"*. CausalTwin tells them *"the bearing is overheating because coolant is short; raise
-coolant 15.8 → 21.6 L/min and the trip risk drops from 86 % to 9 %. The fan is a symptom.
-Turning it down would make things worse."*
+fast"*. CausalTwin tells them *"the front bearing's cooling mechanism changed at 00:01.
+Raising coolant flow from 15.8 to 26 L/min and lowering the load setpoint from 59.5 to 52 %
+is predicted to cut the trip risk from 89 % to 8.5 %. The dehumidifier and the damping panel
+produce negligible improvement. Turning the fan down, as its correlation suggests, would raise
+the risk to 98 %. And the coolant estimate rests on a slope nobody has measured since the
+change, so here is the 8-hour experiment that checks it."*
 
 It learns a causal graph from raw historian data, fits a structural causal model on top of
 it (the twin), answers `do(X = x)` questions with uncertainty bands, searches for the cheapest
 intervention, and keeps itself honest when the machine changes. When it is unsure, it designs
 the experiment that settles the question.
 
-![operator screen](docs/screen-operate.png)
+![operator screen, six hours after a coolant pump started wearing](docs/img/operate-drift.png)
 
 ---
 
@@ -31,10 +34,10 @@ Full tables: [`results/benchmark.md`](results/benchmark.md), or the **Evidence**
 | Hackathon output | Where |
 |---|---|
 | Causal AI engine | `causaltwin/discovery.py`: block-PCMCI with FDR control, process tiers, bootstrap stability |
-| Dynamic causal graph | rebuilt every 12 h and on drift; edge changes go to the engine journal; **Operate** tab |
-| What-if simulator | `causaltwin/twin.py`: SCM with `do()` rollouts, Monte-Carlo with common random numbers, 8-member ensemble gives the 90 % band |
-| Intervention recommendations | `causaltwin/recommend.py`: smallest-effort plan over actionable levers, every plan replayed against the plant |
-| Confidence and explanations | path attribution, correlation-vs-intervention verdicts, unverified-slope warnings (`causaltwin/explain.py`) |
+| Dynamic causal graph | rebuilt every 12 h and on drift. When a mechanism changes, its causal parents are re-tested on post-change rows only: a link that broke is removed, a new one is added, and the mechanism is re-learned on the new structure. Edge changes go to the engine journal; **Operate** tab |
+| What-if simulator | `causaltwin/twin.py`: SCM with `do()` rollouts, Monte-Carlo with common random numbers, 8-member ensemble gives the 90 % band. Predicts the fault risk **and every downstream sensor**, each with a band, next to the plant's true change |
+| Intervention recommendations | `causaltwin/recommend.py`: smallest-effort plan over actionable levers, every plan replayed against the plant. The answer is written in the problem statement's own form: *"Raising X by n % is predicted to cut the risk from a to b; changing Z produces negligible improvement"* |
+| Confidence and explanations | path attribution, correlation-vs-intervention verdicts, unverified-slope warnings (`causaltwin/explain.py`); an **interventional check** on the Model tab tests the graph and the twin against a randomised experiment |
 | Demo on simulated data | `causaltwin/plant.py`: CNC spindle line with three planted traps; 14-day historian export |
 
 ### The three traps
@@ -57,6 +60,10 @@ A correlational model, or SHAP on one, recommends acting on all three.
 3. Every plan that depends on an unverified slope says so and offers **Identify**: an 8-hour
    switchback experiment (lever ±10 % in 30-min blocks, other settings held) that measures the
    real closed-loop effect and recalibrates the slope.
+4. Once enough post-change data exists, the changed node's causal parents are re-tested on that
+   data alone. A link is removed only if the data show no trace of it *and* the test would have
+   caught it with 99 % certainty at half its old strength, so a link that merely weakened (pump
+   wear) is kept, and one that broke (a fan controller stuck in auto) is removed.
 
 ## Run it
 
@@ -73,14 +80,16 @@ Open <http://localhost:8765>. The first start simulates 14 days of history and b
 model (about 10 s).
 
 **Demo path:** Sim → *coolant pump wear* → Inject → **+6 h** (drift on TI-205 is detected) →
-**Search** (plans carry an unverified-slope warning; twin and plant truth disagree) → **Apply** a
-plan to make the line safe → **Identify FC-203** → **Search** again (twin and plant truth now
-agree).
+**Search** (plans carry an unverified-slope warning: twin 8.5 %, plant truth 19 %) → **Apply** the
+plan to make the line safer → **Identify FC-203** → **Search** again (twin and plant truth now
+agree within about 1.5 points). For a structural change: *fan controller fault* → **+6 h**, and the
+link TI-205 → SC-206 disappears from the graph. A timed narration is in
+[`docs/DEMO_SCRIPT.md`](docs/DEMO_SCRIPT.md).
 
 ```powershell
-python -m pytest -q                 # 11 behavioural tests
+python -m pytest -q                 # 13 behavioural tests
 python -m benchmarks.run --quick    # 3 plants, ~2 min
-python -m benchmarks.run            # 10 plants, ~10 min -> results/benchmark.{json,md}
+python -m benchmarks.run            # 10 plants, ~30 min -> results/benchmark.{json,md}
 ```
 
 ## Layout

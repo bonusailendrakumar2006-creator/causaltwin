@@ -64,8 +64,12 @@ def _rounded(moves, current):
 
 def recommend(twin: Twin, history: np.ndarray, current: dict, target: float,
               horizon: int = 60, paths: int = 160, seed: int = 0, max_plans: int = 3,
-              margin: float = MARGIN):
-    R = lambda scen: twin.risk(history, scen, horizon, paths, seed)
+              margin: float = MARGIN, fixed: dict | None = None):
+    """fixed: settings the operator already committed to. They stay held in every scenario and
+    count as the current value of their lever (a plan may move them again)."""
+    fixed = fixed or {}
+    current = {**current, **fixed}
+    R = lambda scen: twin.risk(history, [{**fixed, **s} for s in scen], horizon, paths, seed)
     levers = [v.name for v in ACTIONABLE]
     base = float(R([{}])[0])
     if base <= target:

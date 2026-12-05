@@ -134,3 +134,23 @@ def test_drift_is_caught_and_experiment_recalibrates_the_slope():
     g = mech_gain(e.ens.main.mech["bearing_temp"], "coolant_flow", e.ens.main.L)
     assert g == pytest.approx(-0.84, abs=0.15)
     assert "coolant_flow" in e.drift["bearing_temp"]["verified"]
+
+
+def test_broken_link_is_removed_and_weakened_link_is_kept():
+    """The graph itself updates: a controller fault cuts TI-205 -> SC-206 and only that link goes;
+    pump wear only weakens FC-203 -> TI-205, and the link must stay."""
+    from causaltwin.engine import Engine
+    e = Engine(seed=7, boot=0)
+    e.inject("fan_controller_fault")
+    e.advance(360)
+    assert e.drift["fan_speed"]["state"] == "re-learned"
+    assert ("bearing_temp", "fan_speed") not in e.graph.edge_set()
+    assert "bearing_temp" not in e.ens.main.mech["fan_speed"].parents
+    changes = [j for j in e.changelog if j["kind"] in ("edge-", "edge+")]
+    assert len(changes) == 1 and "TI-205 → SC-206" in changes[0]["text"]
+
+    e = Engine(seed=102, boot=0)
+    e.inject("coolant_pump_wear")
+    e.advance(360)
+    assert ("coolant_flow", "bearing_temp") in e.graph.edge_set()
+    assert not [j for j in e.changelog if j["kind"] in ("edge-", "edge+")]
