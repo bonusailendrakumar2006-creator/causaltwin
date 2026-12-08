@@ -10,6 +10,8 @@ const B = JSON.parse(fs.readFileSync(path.join(ROOT, "results", "benchmark.json"
 const sec = (t) => B.sections.find((s) => s.title.includes(t));
 const row = (t, i) => sec(t).rows[i];
 const H = B.headline;
+// submission details (name, IDs, links) live in deck/submission.json; missing ones stay as amber placeholders
+const SUB = fs.existsSync(path.join(__dirname, "submission.json")) ? JSON.parse(fs.readFileSync(path.join(__dirname, "submission.json"), "utf8")) : {};
 
 // ------------------------------------------------------------------ theme
 // The deck borrows the product's ISA-101 control-room palette: greys carry the page,
@@ -126,8 +128,8 @@ const costOf = (k) => cost.find((r) => r[0].startsWith(k))[1];
     isTextBox: true, objectName: id("cover title") });
   s.addText("AI that discovers why a machine is failing, and the smallest change that stops it", { x: MX, y: 2.3, w: 6.6, h: 0.9,
     fontSize: 20, color: "D9D9D4", margin: 0, isTextBox: true, objectName: id("cover subtitle") });
-  const info = [["Full name", "[Your full name]"], ["Track", "Artificial Intelligence / Machine Learning"],
-    ["Project ID", "[Project ID]"], ["Project title", "CausalTwin: causal digital twin for industrial fault prevention"]];
+  const info = [["Full name", SUB.name || "[Your full name]"], ["Track", "Artificial Intelligence / Machine Learning"],
+    ["Project ID", SUB.project_id || "[Project ID]"], ["Project title", "CausalTwin: causal digital twin for industrial fault prevention"]];
   info.forEach(([k, v], i) => {
     s.addText(k.toUpperCase(), { x: MX, y: 4.1 + i * 0.6, w: 1.9, h: 0.4, fontSize: 10, bold: true, color: "9C9C96", charSpacing: 2,
       margin: 0, valign: "middle", isTextBox: true, objectName: id("cover label " + k) });
@@ -544,10 +546,10 @@ pres.addSection({ title: "Close" });
     s.addText([{ text: t, options: { bold: true, fontSize: 16, color: "FFFFFF", breakLine: true } }, { text: d, options: { fontSize: 13, color: "C9C9C4" } }],
       { x, y, w: 5.7, h: 1.35, margin: 0, valign: "top", isTextBox: true, objectName: id("close item " + t) });
   });
-  const links = [["GitHub", "[GitHub repository link]"], ["Demo video", "[Demo video link]"]];
+  const links = [["GitHub", SUB.github || "[GitHub repository link]"], ["Demo video", SUB.video || "[Demo video link]"]];
   links.forEach(([k, v], i) => {
     s.addText(k.toUpperCase(), { x: MX, y: 5.75 + i * 0.5, w: 1.9, h: 0.4, fontSize: 10, bold: true, color: "9C9C96", charSpacing: 2, margin: 0, valign: "middle", isTextBox: true, objectName: id("close label " + k) });
-    s.addText(v, { x: MX + 2.0, y: 5.75 + i * 0.5, w: 8, h: 0.4, fontSize: 14, bold: true, color: "E3B341", margin: 0, valign: "middle", isTextBox: true, objectName: id("close value " + k) });
+    s.addText(v.startsWith("[") ? v : [{ text: v, options: { hyperlink: { url: v } } }], { x: MX + 2.0, y: 5.75 + i * 0.5, w: 8, h: 0.4, fontSize: 14, bold: true, color: v.startsWith("[") ? "E3B341" : "FFFFFF", margin: 0, valign: "middle", isTextBox: true, objectName: id("close value " + k) });
   });
   s.addNotes("Close on scalability, then the links. Thank the jury.");
 }

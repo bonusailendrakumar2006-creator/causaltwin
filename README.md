@@ -117,6 +117,7 @@ server/app.py    FastAPI, JSON API
 web/             operator HMI: vanilla JS + SVG, no framework, no CDN
 benchmarks/      held-out evaluation
 docs/HOW_IT_WORKS.md   walkthrough and jury Q&A
+demo/            scripted recording + narration that produce the demo video
 ```
 
 ## Why a simulator
@@ -135,3 +136,6 @@ so a real line plugs in by mapping its tags in `schema.py`.
   `tigramite` package is not used.
 * No LLM, no pretrained model, no external dataset. AI coding assistance was used during
   development, as the rules allow.
+* Demo video: a real recording of this app, driven by `demo/record.js` (Playwright) so the clicks
+  are reproducible. The narration is a synthetic voice made offline with Kokoro (`demo/narrate.py`);
+  every number it quotes is read off the screen in the same run.
